@@ -181,9 +181,27 @@ async fn process_dropped_file(
     match ext.as_str() {
         "csv" => {
             println!("CSV file detected. Initiating parsing: {}", filename);
-            let stats = csv_import::import_csv_file(path, pool, default_currency, owner)
-                .await
-                .context("CSV import failure")?;
+            let stats = match csv_import::import_csv_file(path, pool, default_currency, owner).await
+            {
+                Ok(stats) => stats,
+                Err(error) => {
+                    // Never retry a broken file forever: record why and move it aside.
+                    let reason = format!("{error:#}");
+                    eprintln!("CSV import failed for {filename}: {reason}");
+                    csv_import::record_failed_import(pool, path, owner, &reason)
+                        .await
+                        .context("Failed to record failed CSV import")?;
+                    let failed_dir = archive_dir.with_file_name("failed");
+                    tokio::fs::create_dir_all(&failed_dir)
+                        .await
+                        .with_context(|| format!("Failed to create {failed_dir:?}"))?;
+                    watcher::safe_archive_file(path, &failed_dir)
+                        .await
+                        .context("Failed to move failed CSV file")?;
+                    println!("CSV file moved to {failed_dir:?}.");
+                    return Ok(());
+                }
+            };
             println!(
                 "Imported {} source rows: {} new transactions, {} overlapping rows, {} metadata updates, {} blank rows, {} non-posted rows skipped.",
                 stats.source_rows, stats.inserted, stats.matched, stats.updated, stats.blank_rows,

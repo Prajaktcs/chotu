@@ -66,7 +66,7 @@ New tables are additive, created by migrations in `chotu-common/migrations/`. `f
 | Table | Purpose |
 | --- | --- |
 | `finance_accounts` | Shipped. `id` is the account key, `<Bank>:<account id>`, that every CSV row stores in `financial_ledger.institution`. Also `institution`, `external_id`, `name`, `account_type` (chequing, savings, credit, investment, loan), `owner` (a member ID, `joint`, or null until assigned), `hidden`, `created_at`. Janitor adds an account the first time a file names it. |
-| `finance_imports` | One row per file: `sha256`, filename, uploader (`drop` or a member ID), detected format, account, status (`queued`, `imported`, `failed`), row counts, error, timestamps. The app reads import history from here. Today `ImportStats` is only logged. |
+| `finance_imports` | Shipped. One row per file: `sha256`, filename, uploader (`drop` or a member ID), detected format, account, status (`queued`, `imported`, `failed`), row counts, error, timestamps. The app reads import history from here. Today `ImportStats` is only logged. |
 | `finance_balances` | Balance snapshots: `account_id`, `as_of` date, `amount`, `source` (`csv`, `manual` or `holdings`). Net-worth history is built from these. |
 | `finance_categories` | Taxonomy: `name`, `group`, `type` (expense, income, transfer). Seeded with a fixed set; members can add categories inside existing groups. |
 | `finance_txn_overrides` | Per-transaction user edits: `category`, `merchant`, `notes`, `hidden`, `updated_by`, `updated_at`. |
@@ -157,7 +157,7 @@ Add these under `/v1/finance/...`, following the [shared contracts](app-parity.m
 Each phase is a separate issue with its own tests and doc updates, delivered in order.
 
 1. **F0 · Contracts and data audit.** Collect sample headers for each bank. Finalize the category taxonomy and the mapping from today's categories. Write the `finance.accounts` ownership mapping. Decide how to backfill email-to-CSV matches. Document the API contracts in `docs/app-api.md`.
-2. **F1 · Data foundation.** Account owners, per-member drop folders and scoped Signal reads have shipped. Still to do: `finance_imports`. The category taxonomy migration. Overrides and the effective-transaction view. Email/CSV matching.
+2. **F1 · Data foundation.** Account owners, per-member drop folders, scoped Signal reads, `finance_imports` and the `failed/` folder have shipped. The category taxonomy and email/CSV matching are applied when reports are built ([#203](https://github.com/Prajaktcs/chotu/pull/203)). Transaction overrides ship with the transactions API in F3, which is their first writer.
 3. **F2 · Importers and upload.** Parser profiles for the new banks, balance capture, the `failed/` folder, and the upload endpoint with import status.
 4. **F3 · Transactions and Overview.** The Transactions tab with editing and rules, Overview (cash flow, import status), and the Accounts sub-screen.
 5. **F4 · Budgets and Trends.** Move YAML and override budgets into `finance_budgets`. Budgets tab, Trends tab, scoped alerts.

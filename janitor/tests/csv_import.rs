@@ -1,4 +1,4 @@
-use janitor::csv_import::{import_csv_file, rebuild_archived_csvs};
+use janitor::csv_import::{import_csv_file, rebuild_archived_csvs, record_failed_import};
 use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 use std::path::Path;
 use tempfile::TempDir;
@@ -871,4 +871,86 @@ async fn accounts_migration_backfills_existing_csv_rows_only() {
             ),
         ]
     );
+}
+
+#[tokio::test]
+async fn every_import_is_recorded_with_its_outcome() {
+    let dir = TempDir::new().unwrap();
+    let pool = database().await;
+    let header = "transaction_date,transaction_type,status,merchant,amount,currency,category\n";
+    let path = source(
+        dir.path(),
+        "credit-card-activities.csv",
+        &format!("{header}2026-05-01,Purchase,Completed,Shop,-12,CAD,Groceries\n\n"),
+    );
+    import_csv_file(&path, &pool, "CAD", Some("alex"))
+        .await
+        .unwrap();
+    // A re-import is recorded again; it matches the row instead of inserting it.
+    import_csv_file(&path, &pool, "CAD", Some("alex"))
+        .await
+        .unwrap();
+    let bad = source(dir.path(), "bad.csv", "nothing,useful\n1,2\n");
+    let error = import_csv_file(&bad, &pool, "CAD", None).await.unwrap_err();
+    record_failed_import(&pool, &bad, None, &format!("{error:#}"))
+        .await
+        .unwrap();
+
+    let imports: Vec<(
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        i64,
+        i64,
+        i64,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT filename, status, folder_owner, format, source_rows, inserted, matched, error \
+             FROM finance_imports ORDER BY created_at, inserted DESC",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(imports.len(), 3);
+    let (name, status, owner, format, rows, inserted, matched, error) = &imports[0];
+    assert_eq!(
+        (
+            name.as_str(),
+            status.as_str(),
+            owner.as_deref(),
+            format.as_deref()
+        ),
+        (
+            "credit-card-activities.csv",
+            "imported",
+            Some("alex"),
+            Some("wealthsimple-card-activities")
+        )
+    );
+    assert_eq!(
+        (*rows, *inserted, *matched, error.as_deref()),
+        (1, 1, 0, None)
+    );
+    assert_eq!((imports[1].5, imports[1].6), (0, 1));
+    assert_eq!(imports[2].1, "failed");
+    assert!(
+        imports[2].7.as_deref().unwrap().contains("date column"),
+        "{:?}",
+        imports[2]
+    );
+
+    let linked: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT account_id FROM finance_import_accounts")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(linked, ["Wealthsimple:credit-card"]);
+    let hashes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(DISTINCT sha256) FROM finance_imports WHERE status = 'imported'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(hashes, 1);
 }

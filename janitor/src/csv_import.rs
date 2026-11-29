@@ -3,13 +3,15 @@ use anyhow::{bail, Context, Result};
 use chrono::{DateTime, NaiveDate, Utc};
 use sha2::{Digest, Sha256};
 use sqlx::{Sqlite, SqlitePool, Transaction};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 const SCHEMA: &str =
     include_str!("../../chotu-common/migrations/20260929000000_csv_import_identity.sql");
 const ACCOUNTS_SCHEMA: &str =
     include_str!("../../chotu-common/migrations/20261128000000_finance_accounts.sql");
+const IMPORTS_SCHEMA: &str =
+    include_str!("../../chotu-common/migrations/20261130000000_finance_imports.sql");
 
 #[derive(Debug, Default)]
 pub struct ImportStats {
@@ -22,6 +24,8 @@ pub struct ImportStats {
     pub matched: usize,
     pub updated: usize,
     pub legacy_removed: u64,
+    /// Account IDs the imported rows belong to.
+    pub accounts: BTreeSet<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -39,17 +43,23 @@ struct ExistingRecord {
 /// Import one complete CSV atomically. Errors leave both the file and ledger unchanged.
 /// `owner` (a member id or `joint`, from the drop folder) is given to accounts that have no
 /// owner yet; an account that already has one keeps it.
+///
+/// A successful import is recorded in `finance_imports` in the same transaction. A failed one
+/// is not; the caller records it with [`record_failed_import`].
 pub async fn import_csv_file(
     path: &Path,
     pool: &SqlitePool,
     default_currency: &str,
     owner: Option<&str>,
 ) -> Result<ImportStats> {
-    let path = path.to_owned();
+    let sha256 = Some(file_sha256(path).await?);
+    let started = Utc::now();
+    let source = path.to_owned();
     let currency = default_currency.to_owned();
     let parsed =
-        tokio::task::spawn_blocking(move || parser::parse_csv_file(&path, &currency)).await??;
+        tokio::task::spawn_blocking(move || parser::parse_csv_file(&source, &currency)).await??;
     validate(&parsed)?;
+    let format = parsed.format;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     ensure_schema(&mut tx).await?;
     let mut stats = ImportStats {
@@ -57,8 +67,103 @@ pub async fn import_csv_file(
         ..ImportStats::default()
     };
     import_parsed(&mut tx, parsed, owner, &mut stats).await?;
+    let record = ImportRecord {
+        sha256,
+        filename: file_name(path),
+        folder_owner: owner,
+        format: Some(format),
+        started,
+    };
+    record_import(&mut tx, &record, Ok(&stats)).await?;
     tx.commit().await?;
     Ok(stats)
+}
+
+/// Record a CSV that failed to import, with the error, so it shows in import history.
+pub async fn record_failed_import(
+    pool: &SqlitePool,
+    path: &Path,
+    owner: Option<&str>,
+    error: &str,
+) -> Result<()> {
+    let record = ImportRecord {
+        sha256: file_sha256(path).await.ok(),
+        filename: file_name(path),
+        folder_owner: owner,
+        format: None,
+        started: Utc::now(),
+    };
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::raw_sql(IMPORTS_SCHEMA).execute(&mut *tx).await?;
+    record_import(&mut tx, &record, Err(error)).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+struct ImportRecord<'a> {
+    sha256: Option<String>,
+    filename: String,
+    folder_owner: Option<&'a str>,
+    format: Option<&'static str>,
+    started: DateTime<Utc>,
+}
+
+async fn record_import(
+    tx: &mut Transaction<'_, Sqlite>,
+    record: &ImportRecord<'_>,
+    outcome: std::result::Result<&ImportStats, &str>,
+) -> Result<()> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let empty = ImportStats::default();
+    let (status, stats, error) = match outcome {
+        Ok(stats) => ("imported", stats, None),
+        Err(error) => ("failed", &empty, Some(error)),
+    };
+    sqlx::query(
+        "INSERT INTO finance_imports (id, sha256, filename, uploader, folder_owner, format, status, \
+             source_rows, inserted, matched, updated, skipped_rows, error, created_at, finished_at) \
+         VALUES (?, ?, ?, 'drop', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&record.sha256)
+    .bind(&record.filename)
+    .bind(record.folder_owner)
+    .bind(record.format)
+    .bind(status)
+    .bind(stats.source_rows as i64)
+    .bind(stats.inserted as i64)
+    .bind(stats.matched as i64)
+    .bind(stats.updated as i64)
+    .bind((stats.blank_rows + stats.non_posted_rows) as i64)
+    .bind(error)
+    .bind(record.started.to_rfc3339())
+    .bind(Utc::now().to_rfc3339())
+    .execute(&mut **tx)
+    .await?;
+    for account in &stats.accounts {
+        sqlx::query("INSERT INTO finance_import_accounts (import_id, account_id) VALUES (?, ?)")
+            .bind(&id)
+            .bind(account)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn file_sha256(path: &Path) -> Result<String> {
+    let bytes = tokio::fs::read(path)
+        .await
+        .with_context(|| format!("Failed to read CSV file: {}", path.display()))?;
+    Ok(Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// Rebuild only legacy CSV rows proven by archived source hashes. The caller must back up first.
@@ -134,6 +239,7 @@ async fn ensure_schema(tx: &mut Transaction<'_, Sqlite>) -> Result<()> {
         .await?;
     }
     sqlx::raw_sql(ACCOUNTS_SCHEMA).execute(&mut **tx).await?;
+    sqlx::raw_sql(IMPORTS_SCHEMA).execute(&mut **tx).await?;
     // Logical references follow the repo convention: cleanup must also work with FK checks off.
     sqlx::raw_sql(
         "DELETE FROM csv_import_keys WHERE NOT EXISTS (
@@ -319,6 +425,7 @@ async fn import_parsed(
     for row in &source.transactions {
         if accounts.insert(row.entry.institution.clone()) {
             ensure_account(tx, &row.entry.institution, row.is_card, owner).await?;
+            stats.accounts.insert(row.entry.institution.clone());
         }
     }
     for row in source.transactions {
