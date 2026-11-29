@@ -1,0 +1,61 @@
+{
+  "from": "2026-04-11",
+  "to": "2026-05-10",
+  "transactions": [
+    {
+      "id": "txn-1",
+      "date": "2026-05-10",
+      "timestamp": "2026-05-10T16:00:00+00:00",
+      "amount": -12.5,
+      "currency": "CAD",
+      "merchant": "Example cafe",
+      "category": "Coffee",
+      "group": "Food",
+      "kind": "expense",
+      "account": "Examplebank:card-1",
+      "source": "statement",
+      "hidden": false
+    },
+    {
+      "id": "txn-2",
+      "date": "2026-05-10",
+      "timestamp": "2026-05-10T16:00:00+00:00",
+      "amount": 25.0,
+      "currency": "CAD",
+      "merchant": "Example refund",
+      "category": "Shopping",
+      "group": "Shopping",
+      "kind": "expense",
+      "account": "Examplebank:card-1",
+      "source": "statement",
+      "hidden": false
+    },
+    {
+      "id": "txn-3",
+      "date": "2026-05-10",
+      "timestamp": "2026-05-10T16:00:00+00:00",
+      "amount": -40.0,
+      "currency": "CAD",
+      "merchant": "Example grocer",
+      "category": "Food and drink",
+      "group": "Food",
+      "kind": "expense",
+      "source": "email",
+      "hidden": false
+    },
+    {
+      "id": "txn-4",
+      "date": "2026-05-10",
+      "timestamp": "2026-05-10T16:00:00+00:00",
+      "amount": 2000.0,
+      "currency": "CAD",
+      "merchant": "Example employer",
+      "category": "Income",
+      "group": "Income",
+      "kind": "income",
+      "account": "Examplebank:card-1",
+      "source": "statement",
+      "hidden": false
+    }
+  ]
+}

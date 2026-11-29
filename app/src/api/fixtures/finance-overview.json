@@ -1,0 +1,25 @@
+{
+  "month": "2026-05",
+  "currency": "CAD",
+  "income": 2000.0,
+  "spending": 812.4,
+  "net": 1187.6,
+  "spending_by_group": [
+    {
+      "group": "Food",
+      "amount": 520.1
+    },
+    {
+      "group": "Shopping",
+      "amount": 292.3
+    }
+  ],
+  "budgets": [
+    {
+      "category": "Food",
+      "spent": 520.1,
+      "limit": 800.0,
+      "pct": 65.01
+    }
+  ]
+}

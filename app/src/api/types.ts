@@ -578,3 +578,77 @@ export type HealthTrendsResponse = {
     comparisons: { tag: string; difference: number; pairs: number }[];
   }[];
 };
+
+export type FinanceCategoryKind = "expense" | "income" | "transfer" | "investment";
+
+/** One category of the fixed finance taxonomy. */
+export type FinanceCategory = { name: string; group: string; kind: FinanceCategoryKind };
+
+/** `GET /v1/finance/categories`: the category picker's choices, in order. */
+export type FinanceCategoriesResponse = { categories: FinanceCategory[] };
+
+/** An account the profile may see: its own or a joint one. */
+export type FinanceAccount = {
+  id: string;
+  institution: string;
+  name: string;
+  type: "chequing" | "savings" | "credit" | "investment" | "loan" | null;
+  /** The member ID or `joint`. */
+  owner: string;
+  /** RFC 3339; null when no CSV import is recorded. */
+  last_import_at: string | null;
+  last_transaction_at: string | null;
+};
+
+/** `GET /v1/finance/accounts`. */
+export type FinanceAccountsResponse = { accounts: FinanceAccount[] };
+
+export type FinanceTransaction = {
+  id: string;
+  /** Household-timezone day. */
+  date: string;
+  timestamp: string;
+  /** Signed cash flow in `currency`: negative is money out. */
+  amount: number;
+  currency: string;
+  merchant: string;
+  category: string;
+  group: string;
+  kind: FinanceCategoryKind;
+  /** Statement rows only. */
+  account?: string;
+  /** `email` rows are not on a statement yet. */
+  source: "statement" | "email" | "receipt";
+  notes?: string;
+  hidden: boolean;
+};
+
+/** `GET /v1/finance/transactions?from=&to=&account=&category=&q=&hidden=` (at most 90 days). */
+export type FinanceTransactionsResponse = {
+  from: string;
+  to: string;
+  transactions: FinanceTransaction[];
+};
+
+/**
+ * `PATCH /v1/finance/transactions/{id}`; the response is the updated
+ * `FinanceTransaction`. Absent fields stay; `null` resets to the imported value.
+ */
+export type FinanceTransactionEditRequest = {
+  category?: string | null;
+  merchant?: string | null;
+  notes?: string | null;
+  hidden?: boolean;
+};
+
+/** `GET /v1/finance/overview?month=YYYY-MM`, in the base `currency`. */
+export type FinanceOverviewResponse = {
+  month: string;
+  currency: string;
+  income: number;
+  spending: number;
+  net: number;
+  /** Largest first. */
+  spending_by_group: { group: string; amount: number }[];
+  budgets: { category: string; spent: number; limit: number; pct: number }[];
+};

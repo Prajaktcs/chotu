@@ -1,0 +1,15 @@
+{
+  "id": "txn-1",
+  "date": "2026-05-10",
+  "timestamp": "2026-05-10T16:00:00+00:00",
+  "amount": -12.5,
+  "currency": "CAD",
+  "merchant": "Corner cafe",
+  "category": "Coffee",
+  "group": "Food",
+  "kind": "expense",
+  "account": "Examplebank:card-1",
+  "source": "statement",
+  "notes": "synthetic note",
+  "hidden": false
+}

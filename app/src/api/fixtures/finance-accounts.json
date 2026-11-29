@@ -1,0 +1,22 @@
+{
+  "accounts": [
+    {
+      "id": "Examplebank:card-1",
+      "institution": "Examplebank",
+      "name": "Example card",
+      "type": "credit",
+      "owner": "example-member",
+      "last_import_at": "2026-05-12T14:00:00+00:00",
+      "last_transaction_at": "2026-05-10T16:00:00+00:00"
+    },
+    {
+      "id": "Examplebank:chequing-1",
+      "institution": "Examplebank",
+      "name": "chequing-1",
+      "type": null,
+      "owner": "joint",
+      "last_import_at": null,
+      "last_transaction_at": null
+    }
+  ]
+}

@@ -79,6 +79,11 @@ The coordinator can serve an HTTP API for the Chotu app. It is off unless `api.b
 | GET | `/v1/health/checkins` | device token + `X-Chotu-Member` | The caller's 0-5 scores over `?from=&to=`. |
 | PUT, DELETE | `/v1/health/checkins/{date}/{condition_id}` | device token + `X-Chotu-Member` + `Idempotency-Key` | Records, replaces or removes one day's score. |
 | GET | `/v1/health/trends` | device token + `X-Chotu-Member` | Signal's condition timelines over `?days=7..90`. |
+| GET | `/v1/finance/categories` | device token + `X-Chotu-Member` | The fixed category taxonomy. See [Finance](#finance). |
+| GET | `/v1/finance/accounts` | device token + `X-Chotu-Member` | The member's accounts and joint ones, with last import. |
+| GET | `/v1/finance/transactions` | device token + `X-Chotu-Member` | Transactions over `?from=&to=` (at most 90 days), filterable. |
+| PATCH | `/v1/finance/transactions/{id}` | device token + `X-Chotu-Member` + `Idempotency-Key` | Edits a row's category, merchant, notes or hidden flag. |
+| GET | `/v1/finance/overview` | device token + `X-Chotu-Member` | A month's income, spending, spending by group and budgets. |
 | GET | `/v1/status` | device token + `X-Chotu-Member` | Today's activity, exercises, nutrition and goals. See [Status](#status). |
 | GET | `/v1/status/tip` | device token + `X-Chotu-Member` | A fresh coach tip from the local model, as `/status` ends with. See [Coach tip](#coach-tip). |
 | GET | `/v1/calendar` | device token + `X-Chotu-Member` | Today's events on the member's own calendar. See [Calendar](#calendar). |
@@ -788,6 +793,32 @@ No body. Adds or removes the tag on that condition's watchlist; a repeat is a no
 ### `GET /v1/health/trends`
 
 `days` 7–90 (default 28), ending today. Each condition has `checkins`, its `watchlist`, every day of the window (`date`, `score` or `null`, `sleep_hours` or `null`, `watch_hits`: watchlist tags logged in the lag window before that day, and `food_covered`), and `comparisons`: `{tag, difference, pairs}` only when at least `thresholds.comparison_pairs` sleep-matched day pairs exist. `thresholds` carries Signal's minimums (`timeline_checkins` 7, `comparison_pairs` 10, `sleep_caliper_hours` 0.5). The numbers are descriptive; clients must not word them as causes.
+
+## Finance
+
+The chosen profile's money: its own accounts plus joint ones, the same scope as Signal's DM replies (see [Finance commands](commands/finance.md#who-sees-what)). Rows from email triage and receipts belong to the member who owns the triaged mailbox. An account with no owner is visible to nobody. A row outside the scope reads as `404`, never `403`, so a response can't confirm that someone else's account or transaction exists. Dates are household-timezone days.
+
+### `GET /v1/finance/categories`
+
+`{"categories": [{"name": "Groceries", "group": "Food", "kind": "expense"}]}`, in display order. `kind` is `expense`, `income`, `transfer` or `investment`; only `expense` counts as spending. The list is fixed; budgets name a group or a category from it.
+
+### `GET /v1/finance/accounts`
+
+`{"accounts": [{"id", "institution", "name", "type", "owner", "last_import_at", "last_transaction_at"}]}`, the member's accounts first, then joint ones. `type` is `chequing`, `savings`, `credit`, `investment`, `loan` or `null`. `owner` is the member ID or `joint`. `last_import_at` is the newest successful CSV import for the account; both timestamps are RFC 3339 or `null`.
+
+### `GET /v1/finance/transactions`
+
+`?from=YYYY-MM-DD&to=YYYY-MM-DD`, inclusive, at most 90 days (the last 30 by default). Optional filters: `account` (an account ID), `category` (a category or group name), `q` (text the merchant contains, ignoring case) and `hidden=true` (include hidden rows). Returns `{"from", "to", "transactions": [...]}`, newest first. Each row has `id`, `date`, `timestamp`, `amount` (signed cash flow in `currency`: negative is money out), `currency`, `merchant`, `category`, `group`, `kind`, `account` (statement rows only), `source` (`statement`, `email` or `receipt`), `notes` (when set) and `hidden`.
+
+Edits are already applied. An email row that a statement row covers (same amount within 3 days) is left out, so nothing appears twice; the `email` rows that remain are not on a statement yet.
+
+### `PATCH /v1/finance/transactions/{id}`
+
+Body: any of `category` (a name or alias from the taxonomy), `merchant` (at most 100 characters), `notes` (at most 500) and `hidden`. An absent field stays as it is. `null`, or blank text, resets category or merchant to the imported value and clears notes. Returns `200` with the updated row. An unknown category or an empty body is `422`; a row outside the scope is `404`. Edits are stored apart from the ledger, so re-importing a file never undoes them, and they apply to every report, including Signal's `/monthly`, `/budget` and budget alerts. Hidden rows leave every report. An edit belongs to the row, so an edit to a joint row shows for both members.
+
+### `GET /v1/finance/overview`
+
+`?month=YYYY-MM`, this month by default. Returns `{"month", "currency", "income", "spending", "net", "spending_by_group": [{"group", "amount"}], "budgets": [{"category", "spent", "limit", "pct"}]}` in the base currency, rounded to cents. Spending is purchases minus refunds; transfers and investments are left out, as in `/monthly`. Budgets are household-wide but count only the member's visible spending.
 
 ## Request logs
 
