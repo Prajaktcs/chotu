@@ -26,7 +26,10 @@ export type ScreenId =
   | "tasks"
   | "tasks-upcoming"
   | "tasks-completed"
-  | "tasks-trends";
+  | "tasks-trends"
+  | "finance"
+  | "finance-transactions"
+  | "finance-budgets";
 
 export type SectionId =
   | "today"
@@ -68,6 +71,9 @@ export const screenHrefs: Readonly<Record<ScreenId, Href>> = {
   "tasks-upcoming": "/tasks/upcoming",
   "tasks-completed": "/tasks/completed",
   "tasks-trends": "/tasks/trends",
+  finance: "/finance",
+  "finance-transactions": "/finance/transactions",
+  "finance-budgets": "/finance/budgets",
 };
 
 export const sections: readonly Section[] = [
@@ -119,11 +125,11 @@ export const sections: readonly Section[] = [
   {
     id: "finance",
     label: "Finance",
-    group: "future",
+    group: "main",
     tabs: [
-      { label: "Overview" },
-      { label: "Transactions" },
-      { label: "Budgets" },
+      { label: "Overview", screen: "finance" },
+      { label: "Transactions", screen: "finance-transactions" },
+      { label: "Budgets", screen: "finance-budgets" },
       { label: "Trends" },
     ],
   },
