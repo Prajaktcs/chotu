@@ -11,16 +11,26 @@ import { TabScreen } from "@/components/tab-screen";
 import { ThemedText } from "@/components/themed-text";
 import { useKeptData } from "@/components/use-kept-data";
 import { messageForLoad, useAuthErrorRoute, useProfileSession } from "@/connection";
-import { rangeText, TREND_RANGES, type TrendRange } from "@/fitness/format";
-import { shortDate } from "@/plan/format";
+import { plural, rangeText, TREND_RANGES, type TrendRange } from "@/fitness/format";
 import { useTheme } from "@/theme";
 
-import { averages } from "./format";
+import {
+  allGoalsSummary,
+  chartBars,
+  DAILY_BAR_LIMIT,
+  dailyMarks,
+  finishedAverage,
+  type GoalTrack,
+  goalTracks,
+  type Nutrient,
+  NUTRIENTS,
+  rangeDays,
+  type RangeDay,
+  ruleText,
+} from "./goal-days";
+import { GoalBarChart, GoalCalendar } from "./trend-charts";
 
-/** The latest days listed under the averages. */
-const RECENT_DAYS = 14;
-
-/** Nutrition › Trends: daily summaries for a range, averaged over days that have one. */
+/** Nutrition › Trends: which days met each goal, as a calendar and per-nutrient bar charts. */
 export function FoodTrendsScreen() {
   const session = useProfileSession();
   return <ProfileFoodTrends key={session.scope} />;
@@ -81,8 +91,8 @@ function ProfileFoodTrends() {
 }
 
 function TrendsBody({ trends }: { trends: FoodTrendsResponse }) {
-  const theme = useTheme();
-  const logged = trends.summaries.length;
+  const days = rangeDays(trends);
+  const logged = days.filter((day) => day.summary).length;
   if (logged === 0) {
     return (
       <Card title={rangeText(trends)}>
@@ -95,72 +105,131 @@ function TrendsBody({ trends }: { trends: FoodTrendsResponse }) {
       </Card>
     );
   }
-  const average = averages(trends.summaries);
-  const rows: { label: string; value: number; goal: number | null; unit: string }[] = [
-    { label: "Calories", value: average.calories, goal: trends.goals.calories, unit: "kcal" },
-    { label: "Protein", value: average.protein_g, goal: trends.goals.protein_g, unit: "g" },
-    { label: "Carbs", value: average.carbs_g, goal: trends.goals.carbs_g, unit: "g" },
-    { label: "Fat", value: average.fat_g, goal: trends.goals.fat_g, unit: "g" },
-    { label: "Fiber", value: average.fiber_g, goal: trends.goals.fiber_g, unit: "g" },
-  ];
+  const tracks = goalTracks(days, trends.goals);
+  const untracked = NUTRIENTS.filter((nutrient) => trends.goals[nutrient.key] === null);
   return (
     <>
       <ThemedText variant="overline" color="muted">
-        {`${rangeText(trends)} · ${logged} of ${trends.days} days with a summary`}
+        {`${rangeText(trends)} · ${logged} of ${trends.days} days logged`}
       </ThemedText>
-      <Section
-        title="Daily average"
-        subtitle="Over days with a summary; missing days are left out."
-      >
-        {rows.map((row) => {
-          const value = `${Math.round(row.value)} ${row.unit}`;
-          const goal = row.goal === null ? "" : ` of ${Math.round(row.goal)} ${row.unit} goal`;
-          return (
-            <View
-              key={row.label}
-              accessible
-              accessibilityLabel={`${row.label}: ${value}${goal}`}
-              style={{
-                flexDirection: "row",
-                justifyContent: "space-between",
-                gap: theme.spacing.md,
-              }}
-            >
-              <ThemedText>{row.label}</ThemedText>
-              <ThemedText
-                medium
-              >{`${value}${goal ? ` / ${Math.round(row.goal!)}` : ""}`}</ThemedText>
-            </View>
-          );
-        })}
-      </Section>
-      <Section title="By day">
-        {trends.summaries
-          .slice(-RECENT_DAYS)
-          .reverse()
-          .map((day) => (
-            <View
-              key={day.date}
-              accessible
-              accessibilityLabel={`${shortDate(day.date)}: ${day.calories} kcal, ${Math.round(day.protein_g)} grams protein`}
-              style={{
-                flexDirection: "row",
-                justifyContent: "space-between",
-                gap: theme.spacing.md,
-              }}
-            >
-              <ThemedText color="muted">{shortDate(day.date)}</ThemedText>
-              <ThemedText
-                medium
-              >{`${day.calories} kcal · ${Math.round(day.protein_g)}g P`}</ThemedText>
-            </View>
-          ))}
-        {logged > RECENT_DAYS ? (
-          <ThemedText variant="label" color="muted">
-            {`Showing the latest ${RECENT_DAYS} of ${logged} days.`}
+      {tracks.length > 0 ? (
+        <DailyGoals days={days} tracks={tracks} />
+      ) : (
+        <Card title="No goals set">
+          <ThemedText color="muted">
+            Add nutrition_goals in config.yaml to see which days you hit them.
           </ThemedText>
-        ) : null}
-      </Section>
+        </Card>
+      )}
+      {tracks.map((track) => (
+        <GoalSection key={track.nutrient.key} track={track} days={days} />
+      ))}
+      {tracks.length === 0
+        ? NUTRIENTS.filter((n) => n.key === "calories" || n.key === "protein_g").map((nutrient) => (
+            <NutrientSection key={nutrient.key} nutrient={nutrient} days={days} />
+          ))
+        : null}
+      {untracked.length > 0 ? (
+        <Section title={tracks.length > 0 ? "Without a goal" : "Daily average"}>
+          <ThemedText color="muted">Over finished days with food logged.</ThemedText>
+          {untracked.map((nutrient) => {
+            const average = finishedAverage(days, nutrient.key);
+            const value = average === null ? "—" : `${Math.round(average)} ${nutrient.unit}`;
+            return (
+              <View
+                key={nutrient.key}
+                accessible
+                accessibilityLabel={`${nutrient.label}: ${value}`}
+                style={{ flexDirection: "row", justifyContent: "space-between" }}
+              >
+                <ThemedText>{nutrient.label}</ThemedText>
+                <ThemedText medium>{value}</ThemedText>
+              </View>
+            );
+          })}
+        </Section>
+      ) : null}
     </>
+  );
+}
+
+function streakText(streak: number): string {
+  return streak >= 2 ? ` · ${streak}-day streak` : "";
+}
+
+function DailyGoals({ days, tracks }: { days: RangeDay[]; tracks: GoalTrack[] }) {
+  const theme = useTheme();
+  const marks = dailyMarks(days, tracks);
+  const all = allGoalsSummary(marks);
+  const what = tracks.length === 1 ? `${tracks[0]!.nutrient.label} goal` : "All goals";
+  return (
+    <Section title="Daily goals">
+      <View style={{ gap: theme.spacing.xs }}>
+        <ThemedText variant="headline">
+          {all.judged === 0 ? "—" : `${all.met} of ${plural(all.judged, "day")}`}
+        </ThemedText>
+        <ThemedText color="muted">{`${what} met${streakText(all.streak)}`}</ThemedText>
+      </View>
+      <GoalCalendar marks={marks} />
+    </Section>
+  );
+}
+
+function GoalSection({ track, days }: { track: GoalTrack; days: RangeDay[] }) {
+  const theme = useTheme();
+  const { nutrient, goal } = track;
+  const average = finishedAverage(days, nutrient.key);
+  const hit =
+    track.judged === 0
+      ? "No finished days yet"
+      : `Met ${track.met} of ${plural(track.judged, "day")}`;
+  const averageText = average === null ? "" : ` · avg ${Math.round(average)} ${nutrient.unit}`;
+  return (
+    <Section title={nutrient.label}>
+      <View style={{ gap: theme.spacing.xs }}>
+        <ThemedText medium>{`${hit}${streakText(track.streak)}`}</ThemedText>
+        <ThemedText color="muted">{`Goal ${ruleText(nutrient, goal)}${averageText}`}</ThemedText>
+      </View>
+      <GoalBarChart
+        bars={chartBars(days, nutrient, goal)}
+        goal={goal}
+        rule={nutrient.rule}
+        summary={`${nutrient.label} chart. ${hit}. Goal ${ruleText(nutrient, goal)}${averageText}.`}
+      />
+      <BarKey band={nutrient.rule === "target"} weekly={days.length > DAILY_BAR_LIMIT} />
+    </Section>
+  );
+}
+
+function NutrientSection({ nutrient, days }: { nutrient: Nutrient; days: RangeDay[] }) {
+  const average = finishedAverage(days, nutrient.key);
+  const averageText = average === null ? "—" : `${Math.round(average)} ${nutrient.unit}`;
+  return (
+    <Section title={nutrient.label} subtitle={`Average ${averageText}`}>
+      <GoalBarChart
+        bars={chartBars(days, nutrient, null)}
+        goal={null}
+        rule={nutrient.rule}
+        summary={`${nutrient.label} chart, average ${averageText}.`}
+      />
+    </Section>
+  );
+}
+
+function BarKey({ band, weekly }: { band: boolean; weekly: boolean }) {
+  const parts = [
+    weekly ? "Weekly averages" : "One bar per day",
+    band ? "line is the goal, shaded band is ±10%" : "line is the goal",
+    "green met, amber close, red off",
+  ];
+  return (
+    <ThemedText
+      variant="label"
+      color="muted"
+      importantForAccessibility="no"
+      accessibilityElementsHidden
+    >
+      {parts.join(" · ")}
+    </ThemedText>
   );
 }
