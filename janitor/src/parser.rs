@@ -274,7 +274,8 @@ pub(crate) fn parse_csv_file(path: &Path, default_currency: &str) -> Result<Pars
             {
                 format!("Wealthsimple:{account_id}")
             } else {
-                inferred_institution.clone()
+                // Every CSV row names its account, so generic files keep accounts distinct too.
+                format!("{inferred_institution}:{account_id}")
             };
             let raw_merchant = normalize_whitespace(cell(merchant_idx));
             let kind = transaction_kind(
@@ -964,6 +965,14 @@ mod tests {
         let parsed = parse_csv_file(&path, "CAD").unwrap();
         assert_eq!(parsed.transactions[0].account_id, "household");
         assert_eq!(parsed.transactions[1].account_id, "business");
+        assert_eq!(
+            parsed.transactions[0].entry.institution,
+            "Dropped CSV:household"
+        );
+        assert_eq!(
+            parsed.transactions[1].entry.institution,
+            "Dropped CSV:business"
+        );
         assert_eq!(
             parsed.transactions[0].entry.amount,
             parsed.transactions[1].entry.amount
