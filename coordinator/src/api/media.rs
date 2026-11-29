@@ -34,17 +34,52 @@ pub(super) enum ExerciseMedia {
 
 /// Media configuration keys must stay canonical after Unicode case expansion.
 /// Keep this separate from persisted strength-log keys, whose identity is unchanged.
-fn media_key(name: &str) -> String {
+pub(super) fn media_key(name: &str) -> String {
     name.chars()
         .flat_map(char::to_lowercase)
         .filter(|character| character.is_alphanumeric())
         .collect()
 }
 
+/// Keys to try for a name, most specific first: the whole name, the name without
+/// parenthesized qualifiers ("Leg press (machine)"), then each alternative of an
+/// "A or B" name ("Pull-up or Lat Pulldown").
+fn candidate_keys(name: &str) -> Vec<String> {
+    let mut bare = String::with_capacity(name.len());
+    let mut depth = 0usize;
+    for character in name.chars() {
+        match character {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => bare.push(character),
+            _ => {}
+        }
+    }
+    let words: Vec<&str> = bare.split_whitespace().collect();
+    let alternatives = words
+        .split(|word| word.eq_ignore_ascii_case("or"))
+        .map(|words| media_key(&words.concat()));
+    let mut keys: Vec<String> = Vec::new();
+    for key in [media_key(name), media_key(&bare)]
+        .into_iter()
+        .chain(alternatives)
+    {
+        if !key.is_empty() && !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
 pub(super) fn for_exercise(config: &AppConfig, name: &str) -> Option<ExerciseMedia> {
+    candidate_keys(name)
+        .iter()
+        .find_map(|key| media_for_key(config, key))
+}
+
+fn media_for_key(config: &AppConfig, key: &str) -> Option<ExerciseMedia> {
     use chotu_common::family::ExerciseMediaConfig;
-    let key = media_key(name);
-    match config.exercise_media.get(&key) {
+    match config.exercise_media.get(key) {
         Some(ExerciseMediaConfig::Hosted {
             video_sha256,
             poster_sha256,
@@ -56,13 +91,13 @@ pub(super) fn for_exercise(config: &AppConfig, name: &str) -> Option<ExerciseMed
         Some(ExerciseMediaConfig::Youtube { video_id }) => Some(ExerciseMedia::Youtube {
             video_id: video_id.clone(),
         }),
-        None => super::exercise_demos::for_key(&key).map(|video_id| ExerciseMedia::Youtube {
+        None => super::exercise_demos::for_key(key).map(|video_id| ExerciseMedia::Youtube {
             video_id: video_id.into(),
         }),
     }
 }
 
-fn valid_youtube_id(id: &str) -> bool {
+pub(super) fn valid_youtube_id(id: &str) -> bool {
     id.len() == 11
         && id
             .bytes()
@@ -614,6 +649,51 @@ pub(super) mod tests {
             assert!(for_exercise(&config, name).is_none(), "{name}");
         }
         assert!(MediaRegistry::new(&config).unwrap().assets.is_empty());
+    }
+
+    #[test]
+    fn planned_names_fall_back_to_bare_and_alternative_keys() {
+        let config = AppConfig::default();
+        let youtube = |name: &str| match for_exercise(&config, name) {
+            Some(ExerciseMedia::Youtube { video_id }) => Some(video_id),
+            _ => None,
+        };
+        for (name, id) in [
+            ("Bench Press (barbell)", "SCVCLChPQFY"),
+            ("Bench press (selectorized)", "sqNwDkUU_Ps"),
+            ("Leg press (selectorized)", "8EMbB0tCn7Q"),
+            ("Seated Row (cable or machine)", "NYok5zjbDcw"),
+            ("Seated row (machine)", "TeFo51Q_Nsc"),
+            ("Pull-up or Lat Pulldown", "HRV5YKKaeVw"),
+            ("Cable Row or Seated Cable Row", "NYok5zjbDcw"),
+            ("Plank (bodyweight)", "pSHjTRCQxIw"),
+            ("Romanian Deadlift (barbell or dumbbells)", "7j-2w4-P14I"),
+            ("Skullcrusher (EZ bar or DB)", "jO2Jl9eZpXk"),
+        ] {
+            assert_eq!(youtube(name).as_deref(), Some(id), "{name}");
+        }
+        for name in [
+            "Stationary Bike or Treadmill",
+            "Core Circuit: Plank + Russian Twist + Deadbug",
+            "(barbell)",
+            "Squat (barbell)",
+            "Row or Press",
+        ] {
+            assert!(for_exercise(&config, name).is_none(), "{name}");
+        }
+        let mut config = config.clone();
+        config.exercise_media.insert(
+            "benchpress".into(),
+            ExerciseMediaConfig::Youtube {
+                video_id: "Ab_12-xyZ09".into(),
+            },
+        );
+        assert_eq!(
+            for_exercise(&config, "Bench Press (barbell)"),
+            Some(ExerciseMedia::Youtube {
+                video_id: "Ab_12-xyZ09".into()
+            })
+        );
     }
 
     #[test]
