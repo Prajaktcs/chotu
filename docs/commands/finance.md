@@ -23,6 +23,8 @@ An account gets its owner from the folder its first CSV was dropped in:
 
 A folder never replaces an owner the account already has. To set or change one, list the account under `finance.accounts` in `config.yaml` (see `config.yaml.example`) and restart. `sqlite3 chotu.db "SELECT id FROM finance_accounts WHERE owner IS NULL"` lists the accounts that still need one. Config wins over the folder. While any account has no owner, `/monthly` and `/budget` end with a note saying how many.
 
+Every CSV Janitor reads is recorded in `finance_imports` with its row counts. A CSV that can't be imported is left out entirely, recorded with the error, and moved to `~/chotu_drop/failed/`; fix it and drop it again.
+
 Reports never count a transaction twice. An email-triage row is left out when an imported statement has a row with the same amount within 3 days. Interac e-transfer notifications from email count as transfers, not spending.
 
 ---

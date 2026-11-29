@@ -20,6 +20,8 @@ pub(crate) struct CsvTransaction {
 
 #[derive(Debug)]
 pub(crate) struct ParsedCsv {
+    /// Parser profile that recognized the headers, e.g. `wealthsimple-card-statement`.
+    pub(crate) format: &'static str,
     pub(crate) transactions: Vec<CsvTransaction>,
     pub(crate) legacy_ids: Vec<String>,
     pub(crate) blank_rows: usize,
@@ -33,6 +35,18 @@ enum Schema {
     AccountActivities,
     MonthlyStatement,
     Generic,
+}
+
+impl Schema {
+    fn format(self) -> &'static str {
+        match self {
+            Self::CardStatement => "wealthsimple-card-statement",
+            Self::CardActivities => "wealthsimple-card-activities",
+            Self::AccountActivities => "wealthsimple-account-activities",
+            Self::MonthlyStatement => "wealthsimple-monthly-statement",
+            Self::Generic => "generic",
+        }
+    }
 }
 
 struct Columns {
@@ -174,6 +188,7 @@ pub(crate) fn parse_csv_file(path: &Path, default_currency: &str) -> Result<Pars
     let filename_account = filename_account_id(filename);
     let legacy = LegacyColumns::new(&headers, filename);
     let mut parsed = ParsedCsv {
+        format: schema.format(),
         transactions: Vec::new(),
         legacy_ids: Vec::new(),
         blank_rows: 0,
