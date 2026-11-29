@@ -33,7 +33,7 @@ Most of the import plumbing has shipped. Build on it.
 1. **Budget categories don't match imported categories.** Config budgets use `Food`, `Shopping` and `Entertainment`. Imported rows use `Restaurants`, `Groceries`, `Other shopping` and `Coffee`. Most real spending never reaches a budget.
 2. **The categories are messy.** Many rows are `Uncategorized`, `Other` or blank.
 3. **Email rows double-count CSV rows.** Email rows that fall inside an imported statement's date range are counted again, and their sign convention differs. Interac e-transfers between family members show up as `Other`, which counts as spending.
-4. **No account identity outside the filename.** The Wealthsimple credit card is just `credit-card`. Other banks' files may carry no account number at all.
+4. **No account identity outside the filename.** The Wealthsimple credit card is just `credit-card`. Other banks' files may carry no account number at all. *Fixed:* every CSV row now stores an account key, `<Bank>:<account id>`, in `institution`, and `finance_accounts` has one row per key. Files without an account identity are still rejected.
 
 Problems 1–3 are fixed in reports ([#203](https://github.com/Prajaktcs/chotu/pull/203)). Budgets name a group or a category from a fixed list, and email and statement categories map onto it. Email rows a statement covers, and Interac notifications, no longer count as spending. Problem 4 is part of F1.
 
@@ -65,8 +65,7 @@ New tables are additive, created by migrations in `chotu-common/migrations/`. `f
 
 | Table | Purpose |
 | --- | --- |
-| `finance_accounts` | `id`, `institution`, `external_id` (for example `WK00EXAMPLE0CAD`), `name`, `type` (chequing, savings, credit, investment, loan), `currency`, `owner` (a member ID or `joint`), `hidden`, `created_at`. |
-| `financial_ledger.account_id` | New nullable column. Backfilled from `institution` for CSV rows. Email rows stay null until they're matched or assigned. |
+| `finance_accounts` | Shipped. `id` is the account key, `<Bank>:<account id>`, that every CSV row stores in `financial_ledger.institution`. Also `institution`, `external_id`, `name`, `account_type` (chequing, savings, credit, investment, loan), `owner` (a member ID, `joint`, or null until assigned), `hidden`, `created_at`. Janitor adds an account the first time a file names it. |
 | `finance_imports` | One row per file: `sha256`, filename, uploader (`drop` or a member ID), detected format, account, status (`queued`, `imported`, `failed`), row counts, error, timestamps. The app reads import history from here. Today `ImportStats` is only logged. |
 | `finance_balances` | Balance snapshots: `account_id`, `as_of` date, `amount`, `source` (`csv`, `manual` or `holdings`). Net-worth history is built from these. |
 | `finance_categories` | Taxonomy: `name`, `group`, `type` (expense, income, transfer). Seeded with a fixed set; members can add categories inside existing groups. |
@@ -157,7 +156,7 @@ Add these under `/v1/finance/...`, following the [shared contracts](app-parity.m
 Each phase is a separate issue with its own tests and doc updates, delivered in order.
 
 1. **F0 · Contracts and data audit.** Collect sample headers for each bank. Finalize the category taxonomy and the mapping from today's categories. Write the `finance.accounts` ownership mapping. Decide how to backfill email-to-CSV matches. Document the API contracts in `docs/app-api.md`.
-2. **F1 · Data foundation.** Accounts, owners and the `account_id` backfill. Per-member drop folders. `finance_imports`. The category taxonomy migration. Overrides and the effective-transaction view. Email/CSV matching. Signal commands switch to scoped reads, with no visible change for the owner of the existing accounts.
+2. **F1 · Data foundation.** Account owners (accounts themselves have shipped). Per-member drop folders. `finance_imports`. The category taxonomy migration. Overrides and the effective-transaction view. Email/CSV matching. Signal commands switch to scoped reads, with no visible change for the owner of the existing accounts.
 3. **F2 · Importers and upload.** Parser profiles for the new banks, balance capture, the `failed/` folder, and the upload endpoint with import status.
 4. **F3 · Transactions and Overview.** The Transactions tab with editing and rules, Overview (cash flow, import status), and the Accounts sub-screen.
 5. **F4 · Budgets and Trends.** Move YAML and override budgets into `finance_budgets`. Budgets tab, Trends tab, scoped alerts.

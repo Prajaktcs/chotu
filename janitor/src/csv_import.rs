@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 const SCHEMA: &str =
     include_str!("../../chotu-common/migrations/20260929000000_csv_import_identity.sql");
+const ACCOUNTS_SCHEMA: &str =
+    include_str!("../../chotu-common/migrations/20261128000000_finance_accounts.sql");
 
 #[derive(Debug, Default)]
 pub struct ImportStats {
@@ -128,6 +130,7 @@ async fn ensure_schema(tx: &mut Transaction<'_, Sqlite>) -> Result<()> {
         .execute(&mut **tx)
         .await?;
     }
+    sqlx::raw_sql(ACCOUNTS_SCHEMA).execute(&mut **tx).await?;
     // Logical references follow the repo convention: cleanup must also work with FK checks off.
     sqlx::raw_sql(
         "DELETE FROM csv_import_keys WHERE NOT EXISTS (
@@ -137,6 +140,27 @@ async fn ensure_schema(tx: &mut Transaction<'_, Sqlite>) -> Result<()> {
              SELECT 1 FROM financial_ledger l
              WHERE l.id = csv_import_records.ledger_id AND l.source_type = 'CSV_IMPORT');",
     )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Record the account a CSV row belongs to. `key` is the row's `institution`, `<Bank>:<id>`.
+/// An existing account keeps its name, type and owner.
+async fn ensure_account(tx: &mut Transaction<'_, Sqlite>, key: &str, is_card: bool) -> Result<()> {
+    let Some((institution, external_id)) = key.split_once(':').filter(|(bank, _)| !bank.is_empty())
+    else {
+        bail!("CSV row has no account key: {key:?}");
+    };
+    sqlx::query(
+        "INSERT OR IGNORE INTO finance_accounts (id, institution, external_id, name, account_type) \
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(key)
+    .bind(institution)
+    .bind(external_id)
+    .bind(external_id)
+    .bind(is_card.then_some("credit"))
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -279,6 +303,12 @@ async fn import_parsed(
     // One existing transaction may match at most one row in this source. Repeated rows are real
     // occurrences, not duplicates. Separate overlapping source files may reuse those occurrences.
     let mut claimed = HashSet::new();
+    let mut accounts = HashSet::new();
+    for row in &source.transactions {
+        if accounts.insert(row.entry.institution.clone()) {
+            ensure_account(tx, &row.entry.institution, row.is_card).await?;
+        }
+    }
     for row in source.transactions {
         let primary = match_key(&row, row.entry.timestamp.date_naive());
         let posting = row

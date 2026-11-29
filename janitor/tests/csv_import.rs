@@ -707,3 +707,104 @@ async fn preview_metadata_upgrades_preserve_identity_and_cleanup_orphans_without
         assert_eq!(stale_keys, 0);
     }
 }
+
+#[tokio::test]
+async fn imports_record_each_account_once_and_keep_its_owner() {
+    let dir = TempDir::new().unwrap();
+    let pool = database().await;
+    let header = "transaction_date,transaction_type,status,merchant,amount,currency,category\n";
+    let path = source(
+        dir.path(),
+        "credit-card-activities.csv",
+        &format!("{header}2026-05-01,Purchase,Completed,Shop,-12,CAD,Groceries\n"),
+    );
+    import_csv_file(&path, &pool, "CAD").await.unwrap();
+    sqlx::query("UPDATE finance_accounts SET owner = 'alex', name = 'Visa'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let generic = source(
+        dir.path(),
+        "generic.csv",
+        "date,amount,merchant,account\n2026-05-02,-5,Cafe,household\n",
+    );
+    import_csv_file(&path, &pool, "CAD").await.unwrap();
+    import_csv_file(&generic, &pool, "CAD").await.unwrap();
+
+    let accounts: Vec<(String, String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT id, external_id, name, account_type, owner FROM finance_accounts ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        accounts,
+        [
+            (
+                "Dropped CSV:household".into(),
+                "household".into(),
+                "household".into(),
+                None,
+                None
+            ),
+            (
+                "Wealthsimple:credit-card".into(),
+                "credit-card".into(),
+                "Visa".into(),
+                Some("credit".into()),
+                Some("alex".into())
+            ),
+        ]
+    );
+    let orphans: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM financial_ledger l WHERE NOT EXISTS \
+         (SELECT 1 FROM finance_accounts a WHERE a.id = l.institution)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(orphans, 0);
+}
+
+#[tokio::test]
+async fn accounts_migration_backfills_existing_csv_rows_only() {
+    let pool = database().await;
+    sqlx::raw_sql(
+        "INSERT INTO financial_ledger VALUES
+            ('1', '2026-05-01', -1, 'CAD', 'Wealthsimple:WK0000001CAD', 'a', 'Coffee', 'CSV_IMPORT', NULL),
+            ('2', '2026-05-02', -2, 'CAD', 'Wealthsimple:WK0000001CAD', 'b', 'Coffee', 'CSV_IMPORT', NULL),
+            ('3', '2026-05-03', -3, 'CAD', 'Wealthsimple:credit-card', 'c', 'Coffee', 'CSV_IMPORT', NULL),
+            ('4', '2026-05-04', 4, 'CAD', 'Bank <catch@payments.interac.ca>', 'd', 'Other', 'EMAIL_STREAM', 'm1')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let migration =
+        include_str!("../../chotu-common/migrations/20261128000000_finance_accounts.sql");
+    for _ in 0..2 {
+        sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+    }
+    let accounts: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, institution, external_id, account_type FROM finance_accounts ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        accounts,
+        [
+            (
+                "Wealthsimple:WK0000001CAD".into(),
+                "Wealthsimple".into(),
+                "WK0000001CAD".into(),
+                None
+            ),
+            (
+                "Wealthsimple:credit-card".into(),
+                "Wealthsimple".into(),
+                "credit-card".into(),
+                Some("credit".into())
+            ),
+        ]
+    );
+}
