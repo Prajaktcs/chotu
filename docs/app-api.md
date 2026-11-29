@@ -514,9 +514,9 @@ A `days` or `before` outside these limits is `422`. Fixtures: `workout-history`,
 
 ## Exercise demos
 
-Demos have two tagged providers: curated YouTube embeds and operator-hosted MP4/poster pairs. Built-in YouTube mappings cover barbell bench press, seated leg press, lat pulldown, barbell back squat, and forearm plank; unknown exercises omit media. Signal remains supported. No video files ship with Chotu.
+Demos have two tagged providers: curated YouTube embeds and operator-hosted MP4/poster pairs. Built-in YouTube mappings cover about 40 common strength and core exercises (no cardio); the catalog is `coordinator/src/api/exercise_demos.rs`. Unknown exercises omit media. Signal remains supported. No video files ship with Chotu.
 
-Configure overrides in the top-level `exercise_media` map in `config.yaml`; a configured entry wins over the bundled catalog. Media keys lowercase the name **before** removing everything except Unicode letters and numbers (`Bench press` → `benchpress`, `Pull-ups` → `pullups`, `İP press` → `ippress`). This media-only normalization does not change persisted strength-log identities or history. YouTube entries accept an eleven-character video ID, never a watch URL or arbitrary embed HTML. Hosted entries require assets you have permission to cache and redistribute:
+Configure overrides in the top-level `exercise_media` map in `config.yaml`; a configured entry wins over the bundled catalog. Media keys lowercase the name **before** removing everything except Unicode letters and numbers (`Bench press` → `benchpress`, `Pull-ups` → `pullups`, `İP press` → `ippress`). Lookup tries the whole name first, then the name with parenthesized qualifiers removed, then each alternative of an “A or B” name (`Seated Row (cable or machine)` → `seatedrow`; `Pull-up or Lat Pulldown` → `pullup`, then `latpulldown`). At each key a configured entry wins over the bundled catalog. This media-only normalization does not change persisted strength-log identities or history. YouTube entries accept an eleven-character video ID, never a watch URL or arbitrary embed HTML. Hosted entries require assets you have permission to cache and redistribute:
 
 ```yaml
 exercise_media:
