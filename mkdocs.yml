@@ -28,5 +28,6 @@ nav:
   - Product notes:
       - Condition tracking: condition-tracking-spec.md
       - Relationship graph: relationship-graph-spec.md
+      - Finance section: finance-spec.md
       - App technical design: app-technical-design.md
       - App design: app-design.md
