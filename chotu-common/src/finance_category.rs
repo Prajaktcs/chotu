@@ -8,6 +8,7 @@
 use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
 
+use crate::finance_accounts::FinanceScope;
 use crate::FinancialLedgerEntry;
 
 /// How a category counts in cash flow. Only `Expense` counts as spending.
@@ -132,13 +133,17 @@ pub fn budget_covers(budget: &str, category: &FinanceCategory) -> bool {
 /// Email-extracted currencies are unreliable, so the currency is not compared.
 pub const EMAIL_MATCH_WINDOW_DAYS: f64 = 3.0;
 
-/// The effective ledger in `[start, end)`: canonical categories, and email-triage rows that a
-/// CSV statement row already covers left out, so a transfer or purchase is never counted twice.
+/// The effective ledger in `[start, end)` that `scope` may see: canonical categories, and
+/// email-triage rows that a CSV statement row already covers left out, so a transfer or
+/// purchase is never counted twice. The statement match ignores scope: it's the same
+/// transaction, counted once, under the account that made it.
 pub async fn effective_ledger_entries(
     pool: &SqlitePool,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
+    scope: &FinanceScope,
 ) -> Result<Vec<FinancialLedgerEntry>, sqlx::Error> {
+    let (member, sees_unlinked) = scope.filter_binds();
     let rows: Vec<FinancialLedgerEntry> = sqlx::query_as(
         "SELECT l.id, l.timestamp, l.amount, l.currency, l.institution, l.merchant, \
                 l.category, l.source_type \
@@ -149,11 +154,17 @@ pub async fn effective_ledger_entries(
                WHERE c.source_type = 'CSV_IMPORT' \
                  AND abs(abs(c.amount) - abs(l.amount)) < 0.005 \
                  AND abs(julianday(c.timestamp) - julianday(l.timestamp)) <= ?)) \
+           AND ((l.source_type = 'CSV_IMPORT' AND EXISTS ( \
+                   SELECT 1 FROM finance_accounts a WHERE a.id = l.institution \
+                     AND (a.owner = 'joint' OR lower(a.owner) = lower(?)))) \
+                OR (l.source_type != 'CSV_IMPORT' AND ?)) \
          ORDER BY l.timestamp DESC",
     )
     .bind(start.to_rfc3339())
     .bind(end.to_rfc3339())
     .bind(EMAIL_MATCH_WINDOW_DAYS)
+    .bind(member)
+    .bind(sees_unlinked)
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -242,15 +253,58 @@ mod tests {
         ));
     }
 
+    fn alex() -> FinanceScope {
+        FinanceScope::Member {
+            id: "alex".into(),
+            owns_mailbox: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn each_scope_sees_only_its_accounts() {
+        let day = "2026-05-10T12:00:00+00:00";
+        let pool = ledger(&[
+            (day, -1.0, "Wealthsimple:X", "Coffee", "CSV_IMPORT"),
+            (day, -2.0, "Bank:sam", "Coffee", "CSV_IMPORT"),
+            (day, -3.0, "Bank:joint", "Coffee", "CSV_IMPORT"),
+            (day, -4.0, "Bank:unowned", "Coffee", "CSV_IMPORT"),
+            (day, 5.0, "Shop <a@shop.example>", "Food", "EMAIL_STREAM"),
+        ])
+        .await;
+        let start = "2026-05-01T00:00:00Z".parse().unwrap();
+        let end = "2026-06-01T00:00:00Z".parse().unwrap();
+        let sam = FinanceScope::Member {
+            id: "SAM".into(),
+            owns_mailbox: false,
+        };
+        for (scope, expected) in [
+            (alex(), vec![-3.0, -1.0, 5.0]),
+            (sam, vec![-3.0, -2.0]),
+            (FinanceScope::Joint, vec![-3.0]),
+        ] {
+            let mut amounts: Vec<f64> = effective_ledger_entries(&pool, start, end, &scope)
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| r.amount)
+                .collect();
+            amounts.sort_by(f64::total_cmp);
+            assert_eq!(amounts, expected, "{scope:?}");
+        }
+    }
+
     async fn ledger(rows: &[(&str, f64, &str, &str, &str)]) -> SqlitePool {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
             .unwrap();
-        sqlx::query(
+        sqlx::raw_sql(
             "CREATE TABLE financial_ledger (id TEXT, timestamp TEXT, amount REAL, currency TEXT,
-             institution TEXT, merchant TEXT, category TEXT, source_type TEXT)",
+             institution TEXT, merchant TEXT, category TEXT, source_type TEXT);
+             CREATE TABLE finance_accounts (id TEXT PRIMARY KEY, owner TEXT);
+             INSERT INTO finance_accounts VALUES ('Wealthsimple:X', 'alex'), ('x', 'alex'),
+                 ('Bank:sam', 'sam'), ('Bank:joint', 'joint'), ('Bank:unowned', NULL);",
         )
         .execute(&pool)
         .await
@@ -309,7 +363,9 @@ mod tests {
         .await;
         let start = "2026-05-01T00:00:00Z".parse().unwrap();
         let end = "2026-06-01T00:00:00Z".parse().unwrap();
-        let rows = effective_ledger_entries(&pool, start, end).await.unwrap();
+        let rows = effective_ledger_entries(&pool, start, end, &alex())
+            .await
+            .unwrap();
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["2", "3", "0"]);
         assert_eq!(rows[0].category, "Transfer");
@@ -337,7 +393,9 @@ mod tests {
         .await;
         let start = "2026-05-01T00:00:00Z".parse().unwrap();
         let end = "2026-06-01T00:00:00Z".parse().unwrap();
-        let rows = effective_ledger_entries(&pool, start, end).await.unwrap();
+        let rows = effective_ledger_entries(&pool, start, end, &alex())
+            .await
+            .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, "0");
     }

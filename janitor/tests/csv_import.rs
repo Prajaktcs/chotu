@@ -27,13 +27,13 @@ async fn partial_deletion_of_repeated_transactions_restores_missing_occurrences(
     let header = "transaction_date,transaction_type,status,merchant,amount,currency,category\n";
     let row = "2026-05-01,Purchase,Completed,Shop,-12,CAD,Food\n";
     let path = source(dir.path(), "activities.csv", &format!("{header}{row}"));
-    import_csv_file(&path, &pool, "CAD").await.unwrap();
+    import_csv_file(&path, &pool, "CAD", None).await.unwrap();
     let first: String = sqlx::query_scalar("SELECT id FROM financial_ledger")
         .fetch_one(&pool)
         .await
         .unwrap();
     std::fs::write(&path, format!("{header}{row}{row}")).unwrap();
-    import_csv_file(&path, &pool, "CAD").await.unwrap();
+    import_csv_file(&path, &pool, "CAD", None).await.unwrap();
     let survivor: String = sqlx::query_scalar("SELECT id FROM financial_ledger WHERE id != ?")
         .bind(&first)
         .fetch_one(&pool)
@@ -45,7 +45,7 @@ async fn partial_deletion_of_repeated_transactions_restores_missing_occurrences(
         .await
         .unwrap();
 
-    let restored = import_csv_file(&path, &pool, "CAD").await.unwrap();
+    let restored = import_csv_file(&path, &pool, "CAD", None).await.unwrap();
     assert_eq!(
         (restored.inserted, restored.matched, restored.updated),
         (1, 1, 0)
@@ -59,7 +59,7 @@ async fn partial_deletion_of_repeated_transactions_restores_missing_occurrences(
     assert!(rows
         .iter()
         .any(|(id, amount)| id == &survivor && *amount == -12.0));
-    let again = import_csv_file(&path, &pool, "CAD").await.unwrap();
+    let again = import_csv_file(&path, &pool, "CAD", None).await.unwrap();
     assert_eq!((again.inserted, again.matched, again.updated), (0, 2, 0));
 }
 
@@ -85,7 +85,7 @@ async fn explicit_card_accounts_keep_same_value_purchases_at_distinct_merchants(
         let mut matched = 0;
         for paths in order {
             for path in paths {
-                let stats = import_csv_file(path, &pool, "CAD").await.unwrap();
+                let stats = import_csv_file(path, &pool, "CAD", None).await.unwrap();
                 inserted += stats.inserted;
                 matched += stats.matched;
             }
@@ -102,7 +102,7 @@ async fn explicit_card_accounts_keep_same_value_purchases_at_distinct_merchants(
             vec![("shop a".to_string(), -12.0), ("shop b".to_string(), -12.0)]
         );
         for path in &activities {
-            let rerun = import_csv_file(path, &pool, "CAD").await.unwrap();
+            let rerun = import_csv_file(path, &pool, "CAD", None).await.unwrap();
             assert_eq!((rerun.inserted, rerun.matched, rerun.updated), (0, 1, 0));
         }
     }
@@ -114,7 +114,9 @@ async fn structural_categories_override_export_labels_and_repair_prior_classific
     let pool = database().await;
     let statement = source(dir.path(), "monthly-WK0000001CAD.csv",
         "date,transaction,description,amount,balance,currency,category\n2026-05-01,TRFOUT,Move to savings,-1000,0,CAD,Savings\n2026-05-01,BUY,Buy shares,-200,0,CAD,Savings\n2026-05-01,SPEND,Shop,-12,0,CAD,Groceries\n2026-05-01,DIV,Dividend,5,0,CAD,Savings\n2026-05-01,FEE,Service fee,-2,0,CAD,Savings\n2026-05-01,TAX,Withholding,-3,0,CAD,Savings\n");
-    import_csv_file(&statement, &pool, "CAD").await.unwrap();
+    import_csv_file(&statement, &pool, "CAD", None)
+        .await
+        .unwrap();
     let expected = vec![
         (-1000.0, "Transfer".to_string()),
         (-200.0, "Investment".to_string()),
@@ -139,7 +141,9 @@ async fn structural_categories_override_export_labels_and_repair_prior_classific
         .execute(&pool)
         .await
         .unwrap();
-    let repaired = import_csv_file(&statement, &pool, "CAD").await.unwrap();
+    let repaired = import_csv_file(&statement, &pool, "CAD", None)
+        .await
+        .unwrap();
     assert_eq!(
         (repaired.inserted, repaired.matched, repaired.updated),
         (0, 6, 5)
@@ -157,7 +161,9 @@ async fn structural_categories_override_export_labels_and_repair_prior_classific
         })
         .sum();
     assert_eq!(spend, 17.0);
-    let again = import_csv_file(&statement, &pool, "CAD").await.unwrap();
+    let again = import_csv_file(&statement, &pool, "CAD", None)
+        .await
+        .unwrap();
     assert_eq!((again.inserted, again.updated), (0, 0));
 }
 
@@ -169,8 +175,12 @@ async fn overlapping_card_formats_keep_repeats_refunds_payments_and_real_categor
         "transaction_date,post_date,type,details,amount,currency\n2026-05-05,2026-05-06,Purchase,TST-YALETOWN,11.88,CAD\n2026-04-18,2026-04-19,Purchase,CITY PARKING,2,CAD\n2026-04-18,2026-04-19,Purchase,CITY PARKING,2,CAD\n");
     let activities = source(dir.path(), "credit-card-activities-2026-09-29.csv",
         "transaction_date,transaction_type,status,merchant,amount,currency,notes,category\n2026-05-06,Purchase,Completed,Tst-Yaletown,-11.88,CAD,,Restaurants\n2026-04-18,Purchase,Completed,City  Parking,-2,CAD,,Parking\n2026-04-18,Purchase,Completed,City Parking,-2,CAD,,Parking\n2026-09-15,Payment,Completed,,100,CAD,,Uncategorized\n2026-09-16,Refund,Completed,Tst-Yaletown,5,CAD,,Restaurants\n");
-    import_csv_file(&statement, &pool, "USD").await.unwrap();
-    let result = import_csv_file(&activities, &pool, "USD").await.unwrap();
+    import_csv_file(&statement, &pool, "USD", None)
+        .await
+        .unwrap();
+    let result = import_csv_file(&activities, &pool, "USD", None)
+        .await
+        .unwrap();
     assert_eq!((result.inserted, result.matched), (2, 3));
     let rows: Vec<(f64, String, String)> =
         sqlx::query_as("SELECT amount, category, merchant FROM financial_ledger ORDER BY amount")
@@ -187,9 +197,13 @@ async fn overlapping_card_formats_keep_repeats_refunds_payments_and_real_categor
             (100.0, "Transfer".into(), "Credit card payment".into())
         ]
     );
-    let again = import_csv_file(&activities, &pool, "USD").await.unwrap();
+    let again = import_csv_file(&activities, &pool, "USD", None)
+        .await
+        .unwrap();
     assert_eq!((again.inserted, again.matched, again.updated), (0, 5, 0));
-    let older = import_csv_file(&statement, &pool, "USD").await.unwrap();
+    let older = import_csv_file(&statement, &pool, "USD", None)
+        .await
+        .unwrap();
     assert_eq!((older.inserted, older.updated), (0, 0));
     let dates: Vec<String> =
         sqlx::query_scalar("SELECT timestamp FROM financial_ledger WHERE amount = -11.88")
@@ -207,8 +221,10 @@ async fn account_and_effective_time_preserve_distinct_transfers_across_exports()
         "date,transaction,description,amount,balance,currency\n2026-04-15,TRFOUT,Transfer to savings,-1000,2000,CAD\n2026-04-15,TRFOUT,Transfer to brokerage,-1000,1000,CAD\n");
     let header = "effective_date,effective_time,account_id,account_type,activity_type,activity_sub_type,description,net_cash_amount,currency\n";
     let timed = source(dir.path(), "activities-export.csv", &format!("{header}2026-04-15,06:48:36,WK0000001CAD,Chequing,MoneyMovement,TRANSFER,Money transfer out of the account,-1000,CAD\n2026-04-15,16:08:46,WK0000001CAD,Chequing,MoneyMovement,TRANSFER,Money transfer out of the account,-1000,CAD\n2026-04-15,06:48:36,WK0000002CAD,Chequing,MoneyMovement,TRANSFER,Money transfer out of the account,-1000,CAD\n"));
-    import_csv_file(&statement, &pool, "CAD").await.unwrap();
-    let imported = import_csv_file(&timed, &pool, "CAD").await.unwrap();
+    import_csv_file(&statement, &pool, "CAD", None)
+        .await
+        .unwrap();
+    let imported = import_csv_file(&timed, &pool, "CAD", None).await.unwrap();
     assert_eq!((imported.inserted, imported.matched), (1, 2));
     let rows: Vec<(String, String, f64)> = sqlx::query_as("SELECT institution, timestamp, amount FROM financial_ledger ORDER BY institution, timestamp")
         .fetch_all(&pool).await.unwrap();
@@ -233,7 +249,7 @@ async fn account_and_effective_time_preserve_distinct_transfers_across_exports()
         ]
     );
     let subset = source(dir.path(), "subset.csv", &format!("{header}2026-04-15,16:08:46,WK0000001CAD,Chequing,MoneyMovement,TRANSFER,Money transfer out of the account,-1000,CAD\n"));
-    let imported = import_csv_file(&subset, &pool, "CAD").await.unwrap();
+    let imported = import_csv_file(&subset, &pool, "CAD", None).await.unwrap();
     assert_eq!((imported.inserted, imported.matched), (0, 1));
 }
 
@@ -246,7 +262,7 @@ async fn invalid_batch_does_not_partially_commit() {
         "bank.csv",
         "Date,Amount,Merchant,account\n2026-05-01,-10,Shop,test-account\n2026-05-02,0,Invalid,test-account\n",
     );
-    assert!(import_csv_file(&bad, &pool, "CAD").await.is_err());
+    assert!(import_csv_file(&bad, &pool, "CAD", None).await.is_err());
     let sum: f64 = sqlx::query_scalar("SELECT COALESCE(SUM(amount), 0.0) FROM financial_ledger")
         .fetch_one(&pool)
         .await
@@ -459,7 +475,9 @@ async fn storage_failure_rolls_back_legacy_removal_and_new_rows() {
         "bank.csv",
         "Date,Amount,Merchant,account\n2026-05-01,-10,Shop,test-account\n2026-05-02,-20,Reject,test-account\n",
     );
-    let error = import_csv_file(&path, &pool, "CAD").await.unwrap_err();
+    let error = import_csv_file(&path, &pool, "CAD", None)
+        .await
+        .unwrap_err();
     assert!(error.to_string().contains("storage rejected row"));
     let rows: Vec<(String, f64, String)> =
         sqlx::query_as("SELECT merchant, amount, source_type FROM financial_ledger")
@@ -480,7 +498,10 @@ async fn generic_accounts_are_required_and_isolated_across_sources() {
             &format!("date,amount,merchant,account\n2026-05-01,-10,Shop,{account}\n"),
         );
         assert_eq!(
-            import_csv_file(&path, &pool, "CAD").await.unwrap().inserted,
+            import_csv_file(&path, &pool, "CAD", None)
+                .await
+                .unwrap()
+                .inserted,
             1
         );
     }
@@ -489,7 +510,9 @@ async fn generic_accounts_are_required_and_isolated_across_sources() {
         "unknown.csv",
         "date,amount,merchant\n2026-05-01,-10,Shop\n",
     );
-    let error = import_csv_file(&unknown, &pool, "CAD").await.unwrap_err();
+    let error = import_csv_file(&unknown, &pool, "CAD", None)
+        .await
+        .unwrap_err();
     assert!(format!("{error:#}").contains("account"));
     let total: (i64, f64) = sqlx::query_as("SELECT COUNT(*), SUM(amount) FROM financial_ledger")
         .fetch_one(&pool)
@@ -501,7 +524,7 @@ async fn generic_accounts_are_required_and_isolated_across_sources() {
         "alpha-again.csv",
         "date,amount,merchant,account\n2026-05-01,-10,Shop,account-a\n",
     );
-    let stats = import_csv_file(&overlap, &pool, "CAD").await.unwrap();
+    let stats = import_csv_file(&overlap, &pool, "CAD", None).await.unwrap();
     assert_eq!((stats.inserted, stats.matched), (0, 1));
 }
 
@@ -521,7 +544,7 @@ async fn authoritative_activity_date_is_independent_of_category_and_import_order
                 [&statement, &activities]
             };
             for path in order {
-                import_csv_file(path, &pool, "CAD").await.unwrap();
+                import_csv_file(path, &pool, "CAD", None).await.unwrap();
             }
             let row: (String, f64) =
                 sqlx::query_as("SELECT timestamp, amount FROM financial_ledger")
@@ -531,7 +554,9 @@ async fn authoritative_activity_date_is_independent_of_category_and_import_order
             assert_eq!(row, ("2026-05-02T00:00:00+00:00".into(), -12.0));
             std::fs::write(&activities,
                 "transaction_date,transaction_type,status,merchant,amount,currency,category\n2026-05-02,Purchase,Completed,Shop,-12,CAD,Food\n").unwrap();
-            import_csv_file(&activities, &pool, "CAD").await.unwrap();
+            import_csv_file(&activities, &pool, "CAD", None)
+                .await
+                .unwrap();
             let row: (String, String) =
                 sqlx::query_as("SELECT timestamp, category FROM financial_ledger")
                     .fetch_one(&pool)
@@ -550,8 +575,12 @@ async fn statement_category_enrichment_does_not_replace_effective_time() {
         "effective_date,effective_time,account_id,activity_type,activity_sub_type,description,net_cash_amount,currency\n2026-05-01,10:30:01,WK0000001CAD,MoneyMovement,SPEND,Spend,-12,CAD\n");
     let statement = source(dir.path(), "monthly-WK0000001CAD.csv",
         "date,transaction,description,amount,balance,currency,category\n2026-05-01,SPEND,Shop,-12,100,CAD,Groceries\n");
-    import_csv_file(&activities, &pool, "CAD").await.unwrap();
-    import_csv_file(&statement, &pool, "CAD").await.unwrap();
+    import_csv_file(&activities, &pool, "CAD", None)
+        .await
+        .unwrap();
+    import_csv_file(&statement, &pool, "CAD", None)
+        .await
+        .unwrap();
     let row: (String, String, String) =
         sqlx::query_as("SELECT timestamp, merchant, category FROM financial_ledger")
             .fetch_one(&pool)
@@ -590,7 +619,7 @@ async fn card_sources_keep_explicit_accounts_distinct_across_formats_and_import_
             let mut matched = 0;
             for paths in order {
                 for path in paths {
-                    let stats = import_csv_file(path, &pool, "CAD").await.unwrap();
+                    let stats = import_csv_file(path, &pool, "CAD", None).await.unwrap();
                     inserted += stats.inserted;
                     matched += stats.matched;
                 }
@@ -609,7 +638,9 @@ async fn card_sources_keep_explicit_accounts_distinct_across_formats_and_import_
                     ("Wealthsimple:card-b".to_string(), -12.0),
                 ]
             );
-            let rerun = import_csv_file(&activities[0], &pool, "CAD").await.unwrap();
+            let rerun = import_csv_file(&activities[0], &pool, "CAD", None)
+                .await
+                .unwrap();
             assert_eq!((rerun.inserted, rerun.matched, rerun.updated), (0, 1, 0));
         }
     }
@@ -630,7 +661,7 @@ async fn preview_metadata_upgrades_preserve_identity_and_cleanup_orphans_without
         .unwrap();
         let path = source(dir.path(), "activities.csv",
             "transaction_date,transaction_type,status,merchant,amount,currency,category\n2026-05-01,Purchase,Completed,Shop,-12,CAD,Food\n");
-        import_csv_file(&path, &pool, "CAD").await.unwrap();
+        import_csv_file(&path, &pool, "CAD", None).await.unwrap();
         let before: (String, String, f64) =
             sqlx::query_as("SELECT id, timestamp, amount FROM financial_ledger")
                 .fetch_one(&pool)
@@ -655,7 +686,9 @@ async fn preview_metadata_upgrades_preserve_identity_and_cleanup_orphans_without
         ).execute(&pool).await.unwrap();
         let statement = source(dir.path(), "statement.csv",
             "transaction_date,post_date,type,details,amount,currency\n2026-04-30,2026-05-01,Purchase,Shop,12,CAD\n");
-        let overlapping = import_csv_file(&statement, &pool, "CAD").await.unwrap();
+        let overlapping = import_csv_file(&statement, &pool, "CAD", None)
+            .await
+            .unwrap();
         assert_eq!(
             (
                 overlapping.inserted,
@@ -670,7 +703,7 @@ async fn preview_metadata_upgrades_preserve_identity_and_cleanup_orphans_without
                 .await
                 .unwrap();
         assert_eq!(before, after_statement);
-        let upgraded = import_csv_file(&path, &pool, "CAD").await.unwrap();
+        let upgraded = import_csv_file(&path, &pool, "CAD", None).await.unwrap();
         assert_eq!(
             (upgraded.inserted, upgraded.matched, upgraded.updated),
             (0, 1, 0)
@@ -693,7 +726,7 @@ async fn preview_metadata_upgrades_preserve_identity_and_cleanup_orphans_without
             dangling, 1,
             "logical references must not depend on FK cascades"
         );
-        let restored = import_csv_file(&path, &pool, "CAD").await.unwrap();
+        let restored = import_csv_file(&path, &pool, "CAD", None).await.unwrap();
         assert_eq!((restored.inserted, restored.matched), (1, 0));
         let after: (String, String, f64) =
             sqlx::query_as("SELECT id, timestamp, amount FROM financial_ledger")
@@ -709,6 +742,32 @@ async fn preview_metadata_upgrades_preserve_identity_and_cleanup_orphans_without
 }
 
 #[tokio::test]
+async fn a_member_folder_claims_an_unowned_account() {
+    let dir = TempDir::new().unwrap();
+    let pool = database().await;
+    let path = source(
+        dir.path(),
+        "generic.csv",
+        "date,amount,merchant,account\n2026-05-02,-5,Cafe,household\n",
+    );
+    import_csv_file(&path, &pool, "CAD", None).await.unwrap();
+    let unowned: Option<String> = sqlx::query_scalar("SELECT owner FROM finance_accounts")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(unowned, None);
+
+    import_csv_file(&path, &pool, "CAD", Some("sam"))
+        .await
+        .unwrap();
+    let owner: Option<String> = sqlx::query_scalar("SELECT owner FROM finance_accounts")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(owner.as_deref(), Some("sam"));
+}
+
+#[tokio::test]
 async fn imports_record_each_account_once_and_keep_its_owner() {
     let dir = TempDir::new().unwrap();
     let pool = database().await;
@@ -718,7 +777,7 @@ async fn imports_record_each_account_once_and_keep_its_owner() {
         "credit-card-activities.csv",
         &format!("{header}2026-05-01,Purchase,Completed,Shop,-12,CAD,Groceries\n"),
     );
-    import_csv_file(&path, &pool, "CAD").await.unwrap();
+    import_csv_file(&path, &pool, "CAD", None).await.unwrap();
     sqlx::query("UPDATE finance_accounts SET owner = 'alex', name = 'Visa'")
         .execute(&pool)
         .await
@@ -728,8 +787,13 @@ async fn imports_record_each_account_once_and_keep_its_owner() {
         "generic.csv",
         "date,amount,merchant,account\n2026-05-02,-5,Cafe,household\n",
     );
-    import_csv_file(&path, &pool, "CAD").await.unwrap();
-    import_csv_file(&generic, &pool, "CAD").await.unwrap();
+    // A folder owner never replaces an existing owner, but sets one on a new account.
+    import_csv_file(&path, &pool, "CAD", Some("sam"))
+        .await
+        .unwrap();
+    import_csv_file(&generic, &pool, "CAD", Some("joint"))
+        .await
+        .unwrap();
 
     let accounts: Vec<(String, String, String, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT id, external_id, name, account_type, owner FROM finance_accounts ORDER BY id",
@@ -745,7 +809,7 @@ async fn imports_record_each_account_once_and_keep_its_owner() {
                 "household".into(),
                 "household".into(),
                 None,
-                None
+                Some("joint".into())
             ),
             (
                 "Wealthsimple:credit-card".into(),

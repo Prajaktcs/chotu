@@ -35,7 +35,7 @@ Most of the import plumbing has shipped. Build on it.
 3. **Email rows double-count CSV rows.** Email rows that fall inside an imported statement's date range are counted again, and their sign convention differs. Interac e-transfers between family members show up as `Other`, which counts as spending.
 4. **No account identity outside the filename.** The Wealthsimple credit card is just `credit-card`. Other banks' files may carry no account number at all. *Fixed:* every CSV row now stores an account key, `<Bank>:<account id>`, in `institution`, and `finance_accounts` has one row per key. Files without an account identity are still rejected.
 
-Problems 1–3 are fixed in reports ([#203](https://github.com/Prajaktcs/chotu/pull/203)). Budgets name a group or a category from a fixed list, and email and statement categories map onto it. Email rows a statement covers, and Interac notifications, no longer count as spending. Problem 4 is part of F1.
+Problems 1–3 are fixed in reports ([#203](https://github.com/Prajaktcs/chotu/pull/203)). Budgets name a group or a category from a fixed list, and email and statement categories map onto it. Email rows a statement covers, and Interac notifications, no longer count as spending. Problem 4 is fixed by account identity ([#204](https://github.com/Prajaktcs/chotu/pull/204)).
 
 ---
 
@@ -81,10 +81,10 @@ New tables are additive, created by migrations in `chotu-common/migrations/`. `f
 
 - **New accounts take their owner from the folder they were found in.** `~/chotu_drop/<member>/` sets that member and `~/chotu_drop/joint/` sets joint. An app upload goes into the uploading profile's folder, or into `joint/` if the user picks Joint.
 - **Files in the root folder** (today's behavior) create accounts with no owner. Nobody sees them until an owner is set in `config.yaml` under `finance.accounts`. This keeps the existing drop path working without leaking anything.
-- **Existing accounts** get their owners from a one-time `finance.accounts` mapping in `config.yaml`, applied by the migration.
+- **Existing accounts** get their owners from the `finance.accounts` mapping in `config.yaml`, applied at every startup. Config wins over a folder owner. A folder never replaces an owner the account already has.
 - **An account's owner can change it in the app** to themselves or to joint. Nobody can take another member's private account from the app.
 - **Budgets, rules and goals have a scope.** A member's budget counts that member's accounts plus joint ones. A joint budget counts joint accounts only. That way a joint total never reveals a member's private spending.
-- **Email-triage rows** belong to the mailbox owner, and stay hidden once they're matched to a CSV row.
+- **Email-triage and receipt rows** have no account. They belong to the member whose calendar address is the triaged mailbox, and stay hidden once they're matched to a CSV row.
 
 ---
 
@@ -146,6 +146,7 @@ Add these under `/v1/finance/...`, following the [shared contracts](app-parity.m
 
 - `/monthly`, `/budget`, `/status` and `/networth` read the same effective transactions and budgets as the app, scoped like the app. In a member's DM that means the member's scope; in the household group, joint accounts only.
 - **Behavior change:** today a household-wide summary goes to the group. After this, private accounts disappear from group summaries. Budget alerts go to the DMs of everyone in the budget's scope.
+- Shipped in F1 for `/monthly`, `/budget`, `/status`, the evening journal and budget alerts (each linked member's DM, on that member's scope). `/networth` stays household-wide until holdings belong to accounts (F2 balances).
 - `/budget set` writes `finance_budgets` in the caller's scope.
 - An app action never sends a Signal confirmation.
 
@@ -156,7 +157,7 @@ Add these under `/v1/finance/...`, following the [shared contracts](app-parity.m
 Each phase is a separate issue with its own tests and doc updates, delivered in order.
 
 1. **F0 · Contracts and data audit.** Collect sample headers for each bank. Finalize the category taxonomy and the mapping from today's categories. Write the `finance.accounts` ownership mapping. Decide how to backfill email-to-CSV matches. Document the API contracts in `docs/app-api.md`.
-2. **F1 · Data foundation.** Account owners (accounts themselves have shipped). Per-member drop folders. `finance_imports`. The category taxonomy migration. Overrides and the effective-transaction view. Email/CSV matching. Signal commands switch to scoped reads, with no visible change for the owner of the existing accounts.
+2. **F1 · Data foundation.** Account owners, per-member drop folders and scoped Signal reads have shipped. Still to do: `finance_imports`. The category taxonomy migration. Overrides and the effective-transaction view. Email/CSV matching.
 3. **F2 · Importers and upload.** Parser profiles for the new banks, balance capture, the `failed/` folder, and the upload endpoint with import status.
 4. **F3 · Transactions and Overview.** The Transactions tab with editing and rules, Overview (cash flow, import status), and the Accounts sub-screen.
 5. **F4 · Budgets and Trends.** Move YAML and override budgets into `finance_budgets`. Budgets tab, Trends tab, scoped alerts.

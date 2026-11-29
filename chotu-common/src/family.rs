@@ -708,6 +708,39 @@ pub struct SpendBudgets {
     pub categories: std::collections::HashMap<String, f64>,
 }
 
+/// Owner of each finance account, keyed by account ID (`<Bank>:<account id>`, the
+/// `financial_ledger.institution` of its CSV rows). Applied to `finance_accounts`
+/// at startup; the value is a `family.members[].id` or `joint`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct FinanceConfig {
+    #[serde(default)]
+    pub accounts: std::collections::BTreeMap<String, String>,
+}
+
+/// Owner value for an account both adults share.
+pub const JOINT_OWNER: &str = "joint";
+
+impl FinanceConfig {
+    /// Every owner must be a configured member or `joint`, and no member may be
+    /// called `joint`. Member ids match ignoring case.
+    pub fn validate(&self, members: &[FamilyMember]) -> Result<(), String> {
+        for (account, owner) in &self.accounts {
+            if !account.contains(':') {
+                return Err(format!(
+                    "finance.accounts: {account:?} is not an account ID (`<Bank>:<account id>`)"
+                ));
+            }
+            if owner != JOINT_OWNER && !members.iter().any(|m| m.id.eq_ignore_ascii_case(owner)) {
+                return Err(format!(
+                    "finance.accounts: owner {owner:?} of {account:?} must be a member id or `joint`"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// HTTP API for the app (`coordinator/src/api.rs`). Plain HTTP on loopback only;
 /// `tailscale serve` terminates HTTPS in front of it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -812,6 +845,9 @@ pub struct AppConfig {
     /// Optional public exercise demonstrations, keyed by normalized exercise name.
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub exercise_media: std::collections::HashMap<String, ExerciseMediaConfig>,
+    /// Finance account owners. Accounts with no owner are visible to nobody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finance: Option<FinanceConfig>,
 }
 
 impl Default for AppConfig {
@@ -841,8 +877,21 @@ impl Default for AppConfig {
             schedules: None,
             api: None,
             exercise_media: std::collections::HashMap::new(),
+            finance: None,
         }
     }
+}
+
+/// Member whose calendar address is the triaged mailbox (`CHOTU_EMAIL_USER`).
+/// Email-triage and receipt rows have no account, so they belong to this member.
+pub fn mailbox_owner(config: &AppConfig) -> Option<&FamilyMember> {
+    let mailbox = std::env::var("CHOTU_EMAIL_USER").ok()?;
+    config.family.members.iter().find(|member| {
+        member
+            .calendar
+            .as_ref()
+            .is_some_and(|cal| cal.email.eq_ignore_ascii_case(mailbox.trim()))
+    })
 }
 
 /// Member linked to this Signal ACI, if any.
@@ -1171,6 +1220,22 @@ pub fn load_config<P: AsRef<Path>>(path: P) -> Result<AppConfig, String> {
         api.validate(&config.family.members)
             .map_err(|e| format!("Configuration file {:?}: {e}", path_ref))?;
     }
+    if config
+        .family
+        .members
+        .iter()
+        .any(|m| m.id.eq_ignore_ascii_case(JOINT_OWNER))
+    {
+        return Err(format!(
+            "Configuration file {:?}: no member may use the id `joint`; it names shared finance accounts.",
+            path_ref
+        ));
+    }
+    if let Some(finance) = config.finance.as_ref() {
+        finance
+            .validate(&config.family.members)
+            .map_err(|e| format!("Configuration file {:?}: {e}", path_ref))?;
+    }
     let tz_name = config.resolved_timezone_name();
     println!(
         "Successfully loaded configuration from {:?} (timezone {})",
@@ -1417,6 +1482,38 @@ schedules:
         assert!(s.portfolio().is_none());
         assert!(s.reflection().is_none());
         assert_eq!(s.health_evening_sync().unwrap().minute, 45);
+    }
+
+    fn load_with_finance(members: &str, finance: &str) -> Result<AppConfig, String> {
+        let yaml = format!("family:\n  members:\n{members}finance:\n  accounts:\n{finance}");
+        let mut tmp = NamedTempFile::new().unwrap();
+        write!(tmp, "{}", yaml).unwrap();
+        load_config(tmp.path())
+    }
+
+    #[test]
+    fn finance_owners_must_be_members_or_joint() {
+        let alex = "    - id: alex\n      name: Alex\n      role: adult\n";
+        let loaded =
+            load_with_finance(alex, "    \"Bank:1\": Alex\n    \"Bank:2\": joint\n").unwrap();
+        assert_eq!(loaded.finance.unwrap().accounts.len(), 2);
+
+        let unknown = load_with_finance(alex, "    \"Bank:1\": sam\n").unwrap_err();
+        assert!(
+            unknown.contains("must be a member id or `joint`"),
+            "{unknown}"
+        );
+        let no_key = load_with_finance(alex, "    chequing: alex\n").unwrap_err();
+        assert!(no_key.contains("is not an account ID"), "{no_key}");
+        let joint_member = load_with_finance(
+            "    - id: joint\n      name: Joint\n      role: adult\n",
+            "    \"Bank:1\": joint\n",
+        )
+        .unwrap_err();
+        assert!(
+            joint_member.contains("no member may use the id `joint`"),
+            "{joint_member}"
+        );
     }
 
     fn load_with_api_bind(bind: &str) -> Result<AppConfig, String> {

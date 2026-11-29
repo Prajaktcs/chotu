@@ -14,6 +14,7 @@ use crate::tasks::{
     refresh_task_memory, snooze_task_by_id, CalendarOutcome, ConfigCalendars, CreateTaskError,
     ManualTaskInput, TaskCalendarLink,
 };
+use chotu_common::finance_accounts::FinanceScope;
 use chotu_common::tasks::{TaskError, TaskFilter};
 use chotu_common::{
     answer_memory_query, assign_food_tags, clear_budget_override, complete_all_open_tasks,
@@ -163,6 +164,32 @@ fn private_health_member_id<'a>(config: &'a AppConfig, chat_id: &ChatId) -> Opti
     }
 }
 
+/// Finance rows a conversation may see: a linked member's DM sees that member's scope;
+/// the household group (and anything else) sees joint accounts only.
+fn finance_scope(config: &AppConfig, chat_id: &ChatId) -> FinanceScope {
+    match private_health_member_id(config, chat_id) {
+        Some(member_id) => FinanceScope::for_member(config, member_id),
+        None => FinanceScope::Joint,
+    }
+}
+
+/// A note for finance replies while some accounts have no owner (and so count for nobody).
+async fn unowned_accounts_note(pool: &SqlitePool) -> String {
+    match chotu_common::finance_accounts::unowned_account_count(pool).await {
+        Ok(0) => String::new(),
+        Ok(n) => format!(
+            "\n\nℹ️ {n} account{} {} no owner yet, so {} left out. Set owners under `finance.accounts` in config.yaml.",
+            if n == 1 { "" } else { "s" },
+            if n == 1 { "has" } else { "have" },
+            if n == 1 { "its transactions are" } else { "their transactions are" },
+        ),
+        Err(e) => {
+            eprintln!("Failed to count unowned finance accounts: {:?}", e);
+            String::new()
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum InboundRoute {
     Image,
@@ -209,40 +236,6 @@ pub enum ConversationState {
 
 type StateMap = Arc<RwLock<HashMap<ChatId, ConversationState>>>;
 type SharedConfig = Arc<AppConfig>;
-
-/// Send a household message to every linked member DM plus optional SIGNAL_GROUP_ID.
-async fn send_household(bot: &Bot, config: &AppConfig, text: impl Into<String>) -> bool {
-    send_household_attempts(bot, config, text, 1).await
-}
-
-async fn send_household_attempts(
-    bot: &Bot,
-    config: &AppConfig,
-    text: impl Into<String>,
-    attempts: u32,
-) -> bool {
-    let text = text.into();
-    let targets = signal_delivery_targets(config);
-    if targets.is_empty() {
-        eprintln!("Signal: no delivery targets (link a member or set SIGNAL_GROUP_ID)");
-        return false;
-    }
-    let mut any_ok = false;
-    for cid in targets {
-        if retry_scheduled_push(attempts, "household send", &cid, || {
-            let bot = bot.clone();
-            let text = text.clone();
-            let cid = cid.clone();
-            async move { send_signal(&bot, &cid, text).await.map(|_| ()) }
-        })
-        .await
-        .is_ok()
-        {
-            any_ok = true;
-        }
-    }
-    any_ok
-}
 
 const SCHEDULED_SIGNAL_ATTEMPTS: u32 = 3;
 
@@ -3294,7 +3287,14 @@ async fn handle_status(
     let date_str = today.format("%Y-%m-%d").to_string();
 
     // Query daily financials and health summaries
-    let (txs, healths) = match crate::reflection::get_daily_data(pool, &date_str, config).await {
+    let (txs, healths) = match crate::reflection::get_daily_data(
+        pool,
+        &date_str,
+        config,
+        &finance_scope(config, chat_id),
+    )
+    .await
+    {
         Ok(data) => data,
         Err(e) => {
             eprintln!("Status query error: {:?}", e);
@@ -3632,12 +3632,15 @@ async fn handle_monthly(
         date_str
     };
 
-    // Query the month's effective transactions (household-timezone month)
+    // Query the month's effective transactions (household-timezone month) in this chat's scope
+    let scope = finance_scope(config, chat_id);
+    let note = unowned_accounts_note(pool).await;
     let entries: Vec<chotu_common::FinancialLedgerEntry> = match async {
         let (start, end) =
             chotu_common::civil_month_bounds_utc(&target_month, config.resolved_tz())?;
         Ok::<_, anyhow::Error>(
-            chotu_common::finance_category::effective_ledger_entries(pool, start, end).await?,
+            chotu_common::finance_category::effective_ledger_entries(pool, start, end, &scope)
+                .await?,
         )
     }
     .await
@@ -3659,7 +3662,7 @@ async fn handle_monthly(
         send_signal(
             &bot,
             chat_id,
-            format!("📅 *No transactions found for {}*.", target_month),
+            format!("📅 *No transactions found for {}*.{note}", target_month),
         )
         .await?;
         return Ok(());
@@ -3756,7 +3759,7 @@ async fn handle_monthly(
         msg.push_str(&target_report);
     }
 
-    match compute_budget_progress(pool, config, &target_month).await {
+    match compute_budget_progress(pool, config, &target_month, &scope).await {
         Ok(rows) if !rows.is_empty() => {
             msg.push_str("\n━━━━━━━━━━━━━━━━━━━━━━━━\n\n");
             msg.push_str(&format_budget_progress_markdown(&target_month, base, &rows));
@@ -3766,6 +3769,7 @@ async fn handle_monthly(
             eprintln!("Failed to compute budget progress for monthly: {:?}", e);
         }
     }
+    msg.push_str(&note);
 
     send_signal(&bot, chat_id, msg).await?;
 
@@ -3899,9 +3903,11 @@ async fn send_budget_progress(
 ) -> Result<(), SignalError> {
     let month = current_budget_month();
     let base = config.currency();
-    match compute_budget_progress(pool, config, &month).await {
+    let scope = finance_scope(config, chat_id);
+    match compute_budget_progress(pool, config, &month, &scope).await {
         Ok(rows) => {
-            let msg = format_budget_progress_markdown(&month, base, &rows);
+            let mut msg = format_budget_progress_markdown(&month, base, &rows);
+            msg.push_str(&unowned_accounts_note(pool).await);
             send_signal(&bot, chat_id, msg).await?;
         }
         Err(e) => {
@@ -3919,41 +3925,57 @@ async fn poll_spend_budget_alerts(
 ) -> Result<(), SignalError> {
     let month = current_budget_month();
     let base = config.currency();
-    let alerts = match pending_budget_alerts(pool, config, &month).await {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!("Signal: pending_budget_alerts failed: {:?}", e);
-            return Ok(());
+    // Each linked member gets alerts on the spending they can see, in their own DM. The
+    // group gets none: a household total would reveal members' private accounts.
+    for member in &config.family.members {
+        let Some(aci) = member.signal_aci.clone() else {
+            continue;
+        };
+        let scope = FinanceScope::for_member(config, &member.id);
+        let alerts = match pending_budget_alerts(pool, config, &month, &scope).await {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!(
+                    "Signal: pending_budget_alerts failed for {}: {:?}",
+                    member.id, e
+                );
+                continue;
+            }
+        };
+        if alerts.is_empty() {
+            continue;
         }
-    };
-    if alerts.is_empty() {
-        return Ok(());
-    }
 
-    let mut msg = String::new();
-    for (i, alert) in alerts.iter().enumerate() {
-        if i > 0 {
-            msg.push_str("\n\n");
+        let mut msg = String::new();
+        for (i, alert) in alerts.iter().enumerate() {
+            if i > 0 {
+                msg.push_str("\n\n");
+            }
+            msg.push_str(&alert.format_markdown(base));
         }
-        msg.push_str(&alert.format_markdown(base));
-    }
-    println!(
-        "Signal: Pushing {} spend budget alert(s) for {}",
-        alerts.len(),
-        month
-    );
-    if !send_household(bot, config, msg).await {
-        eprintln!("Signal: spend budget alerts not delivered; will retry on next poll");
-        return Ok(());
-    }
-
-    for alert in &alerts {
-        if let Err(e) = mark_budget_alert_sent(pool, &month, &alert.category, alert.threshold).await
-        {
+        println!(
+            "Signal: Pushing {} spend budget alert(s) for {} to {}",
+            alerts.len(),
+            month,
+            member.id
+        );
+        if let Err(e) = send_signal(bot, &SignalRecipient::Direct { aci }, msg).await {
             eprintln!(
-                "Signal: failed to mark budget alert sent ({}/{}): {:?}",
-                alert.category, alert.threshold, e
+                "Signal: spend budget alerts for {} not delivered ({:?}); will retry on next poll",
+                member.id, e
             );
+            continue;
+        }
+
+        for alert in &alerts {
+            if let Err(e) =
+                mark_budget_alert_sent(pool, &scope, &month, &alert.category, alert.threshold).await
+            {
+                eprintln!(
+                    "Signal: failed to mark budget alert sent ({}/{}): {:?}",
+                    alert.category, alert.threshold, e
+                );
+            }
         }
     }
     Ok(())
@@ -3982,7 +4004,13 @@ async fn handle_reflect_trigger(
         ping?;
     }
 
-    let (txs, mut healths) = match crate::reflection::get_daily_data(pool, &date_str, config).await
+    let (txs, mut healths) = match crate::reflection::get_daily_data(
+        pool,
+        &date_str,
+        config,
+        &finance_scope(config, chat_id),
+    )
+    .await
     {
         Ok(data) => data,
         Err(e) => {
@@ -4203,7 +4231,13 @@ async fn handle_message(
             "Saving reflection entry to your local journal...",
         )
         .await?;
-        let (txs, mut healths) = match crate::reflection::get_daily_data(&pool, &date, config).await
+        let (txs, mut healths) = match crate::reflection::get_daily_data(
+            &pool,
+            &date,
+            config,
+            &finance_scope(config, &chat_id),
+        )
+        .await
         {
             Ok(data) => data,
             Err(e) => {
@@ -6743,9 +6777,10 @@ mod task_transport_tests {
         let day = crate::status::fixtures::day();
         crate::status::fixtures::seed_status(&pool, day).await;
         let date = day.format("%Y-%m-%d").to_string();
-        let (_, healths) = crate::reflection::get_daily_data(&pool, &date, &config)
-            .await
-            .unwrap();
+        let (_, healths) =
+            crate::reflection::get_daily_data(&pool, &date, &config, &FinanceScope::Joint)
+                .await
+                .unwrap();
         let household = health_status_reports(&pool, &config, &llm, &healths, None, day).await;
         check_snapshot("status_household", &household.join("\n----\n")).await;
         let alex = health_status_reports(&pool, &config, &llm, &healths, Some("alex"), day).await;

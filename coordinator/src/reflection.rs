@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use chotu_common::finance_accounts::FinanceScope;
 use chotu_common::{AppConfig, ChotuLlm, HealthCondition, HealthFamilySummary};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
@@ -161,14 +162,16 @@ fn format_checkin_journal(checkins: &[ConditionCheckin]) -> String {
     section
 }
 
+/// The day's transactions `scope` may see, and every member's health summary.
 pub async fn get_daily_data(
     pool: &SqlitePool,
     date: &str,
     config: &chotu_common::AppConfig,
+    scope: &FinanceScope,
 ) -> Result<(Vec<SimpleTx>, Vec<HealthFamilySummary>)> {
     let (start, end) = chotu_common::civil_day_bounds_utc(date, config.resolved_tz())?;
     // Query financials
-    let txs = chotu_common::finance_category::effective_ledger_entries(pool, start, end)
+    let txs = chotu_common::finance_category::effective_ledger_entries(pool, start, end, scope)
         .await
         .context("Failed to query daily financials")?
         .into_iter()
@@ -603,7 +606,17 @@ mod tests {
             sqlx::query("INSERT INTO financial_ledger (id, timestamp, amount, currency, institution, merchant, category, source_type) VALUES (?, ?, 10, 'CAD', 'bank', ?, 'food', 'EMAIL_STREAM')")
                 .bind(id).bind(timestamp).bind(id).execute(&pool).await.unwrap();
         }
-        let (txs, _) = get_daily_data(&pool, "2026-09-29", &config).await.unwrap();
+        let (txs, _) = get_daily_data(
+            &pool,
+            "2026-09-29",
+            &config,
+            &FinanceScope::Member {
+                id: "alex".into(),
+                owns_mailbox: true,
+            },
+        )
+        .await
+        .unwrap();
         let mut merchants: Vec<_> = txs.into_iter().map(|t| t.merchant).collect();
         merchants.sort();
         assert_eq!(merchants, vec!["evening", "first"]);
@@ -628,7 +641,19 @@ mod tests {
                 .bind(merchant).bind(amount).bind(merchant).bind(category).bind(source)
                 .execute(&pool).await.unwrap();
         }
-        let (txs, _) = get_daily_data(&pool, "2026-10-01", &config).await.unwrap();
+        sqlx::query("INSERT INTO finance_accounts (id, institution, external_id, name, owner) VALUES ('bank', 'bank', 'bank', 'bank', 'alex')")
+            .execute(&pool).await.unwrap();
+        let (txs, _) = get_daily_data(
+            &pool,
+            "2026-10-01",
+            &config,
+            &FinanceScope::Member {
+                id: "alex".into(),
+                owns_mailbox: true,
+            },
+        )
+        .await
+        .unwrap();
         let mut yaml = String::new();
         append_financials_yaml(&mut yaml, &txs);
         assert!(yaml.contains("  total_spent: 135.00\n"), "{yaml}");

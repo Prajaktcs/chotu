@@ -37,10 +37,13 @@ struct ExistingRecord {
 }
 
 /// Import one complete CSV atomically. Errors leave both the file and ledger unchanged.
+/// `owner` (a member id or `joint`, from the drop folder) is given to accounts that have no
+/// owner yet; an account that already has one keeps it.
 pub async fn import_csv_file(
     path: &Path,
     pool: &SqlitePool,
     default_currency: &str,
+    owner: Option<&str>,
 ) -> Result<ImportStats> {
     let path = path.to_owned();
     let currency = default_currency.to_owned();
@@ -53,7 +56,7 @@ pub async fn import_csv_file(
         legacy_removed: remove_legacy_rows(&mut tx, &parsed.legacy_ids).await?,
         ..ImportStats::default()
     };
-    import_parsed(&mut tx, parsed, &mut stats).await?;
+    import_parsed(&mut tx, parsed, owner, &mut stats).await?;
     tx.commit().await?;
     Ok(stats)
 }
@@ -84,7 +87,7 @@ pub async fn rebuild_archived_csvs(
         stats.legacy_removed += remove_legacy_row(&mut tx, id).await?;
     }
     for source in sources {
-        import_parsed(&mut tx, source, &mut stats).await?;
+        import_parsed(&mut tx, source, None, &mut stats).await?;
     }
     tx.commit().await?;
     Ok(stats)
@@ -146,21 +149,29 @@ async fn ensure_schema(tx: &mut Transaction<'_, Sqlite>) -> Result<()> {
 }
 
 /// Record the account a CSV row belongs to. `key` is the row's `institution`, `<Bank>:<id>`.
-/// An existing account keeps its name, type and owner.
-async fn ensure_account(tx: &mut Transaction<'_, Sqlite>, key: &str, is_card: bool) -> Result<()> {
+/// An existing account keeps its name and type, and its owner if it has one.
+async fn ensure_account(
+    tx: &mut Transaction<'_, Sqlite>,
+    key: &str,
+    is_card: bool,
+    owner: Option<&str>,
+) -> Result<()> {
     let Some((institution, external_id)) = key.split_once(':').filter(|(bank, _)| !bank.is_empty())
     else {
         bail!("CSV row has no account key: {key:?}");
     };
     sqlx::query(
-        "INSERT OR IGNORE INTO finance_accounts (id, institution, external_id, name, account_type) \
-         VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO finance_accounts (id, institution, external_id, name, account_type, owner) \
+         VALUES (?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(id) DO UPDATE SET owner = excluded.owner \
+         WHERE finance_accounts.owner IS NULL AND excluded.owner IS NOT NULL",
     )
     .bind(key)
     .bind(institution)
     .bind(external_id)
     .bind(external_id)
     .bind(is_card.then_some("credit"))
+    .bind(owner)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -288,6 +299,7 @@ fn match_key(row: &CsvTransaction, date: NaiveDate) -> String {
 async fn import_parsed(
     tx: &mut Transaction<'_, Sqlite>,
     mut source: ParsedCsv,
+    owner: Option<&str>,
     stats: &mut ImportStats,
 ) -> Result<()> {
     stats.files += 1;
@@ -306,7 +318,7 @@ async fn import_parsed(
     let mut accounts = HashSet::new();
     for row in &source.transactions {
         if accounts.insert(row.entry.institution.clone()) {
-            ensure_account(tx, &row.entry.institution, row.is_card).await?;
+            ensure_account(tx, &row.entry.institution, row.is_card, owner).await?;
         }
     }
     for row in source.transactions {

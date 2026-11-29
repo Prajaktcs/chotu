@@ -182,6 +182,24 @@ async fn load_config_then_init_db(
         .context("Failed to initialize SQLite database pool")?;
     println!("Database migrations checked and executed.");
 
+    let missing = chotu_common::finance_accounts::apply_account_owners(&pool, &config)
+        .await
+        .context("Failed to apply finance.accounts owners")?;
+    // Account IDs carry account numbers, so log only how many.
+    if !missing.is_empty() {
+        eprintln!(
+            "Config warning: {} finance.accounts entr{} name an account no imported CSV has named yet.",
+            missing.len(),
+            if missing.len() == 1 { "y" } else { "ies" }
+        );
+    }
+    let unowned = chotu_common::finance_accounts::unowned_account_count(&pool)
+        .await
+        .context("Failed to count unowned finance accounts")?;
+    if unowned > 0 {
+        eprintln!("Config warning: {unowned} finance account(s) have no owner; nobody sees their transactions until finance.accounts in config.yaml names one.");
+    }
+
     Ok((config, pool))
 }
 

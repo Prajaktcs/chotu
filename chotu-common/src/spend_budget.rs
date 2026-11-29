@@ -6,6 +6,7 @@ use chrono::Local;
 use sqlx::SqlitePool;
 
 use crate::agenda::escape_md;
+use crate::finance_accounts::FinanceScope;
 use crate::finance_category::{
     budget_covers, canonical_category, effective_ledger_entries, CategoryKind, FinanceCategory,
 };
@@ -179,16 +180,18 @@ pub async fn clear_budget_override(pool: &SqlitePool, category: &str) -> Result<
     Ok(result.rows_affected() > 0)
 }
 
-/// Spending in `month` (YYYY-MM, household timezone) per canonical category, in base currency.
+/// Spending `scope` can see in `month` (YYYY-MM, household timezone) per canonical
+/// category, in base currency.
 async fn category_spend_for_month(
     pool: &SqlitePool,
     config: &AppConfig,
     month: &str,
+    scope: &FinanceScope,
     rates: &HashMap<String, f64>,
 ) -> Result<Vec<(FinanceCategory, f64)>, sqlx::Error> {
     let (start, end) = civil_month_bounds_utc(month, config.resolved_tz())
         .map_err(|e| sqlx::Error::Protocol(format!("invalid budget month {month:?}: {e}")))?;
-    let entries = effective_ledger_entries(pool, start, end).await?;
+    let entries = effective_ledger_entries(pool, start, end, scope).await?;
 
     let mut totals: Vec<(FinanceCategory, f64)> = Vec::new();
     for entry in &entries {
@@ -215,11 +218,13 @@ async fn category_spend_for_month(
     Ok(totals)
 }
 
-/// Compute progress for all effective budgets in `month` (YYYY-MM).
+/// Compute progress for all effective budgets in `month` (YYYY-MM), counting only the
+/// spending `scope` can see.
 pub async fn compute_budget_progress(
     pool: &SqlitePool,
     config: &AppConfig,
     month: &str,
+    scope: &FinanceScope,
 ) -> Result<Vec<BudgetProgress>, sqlx::Error> {
     let budgets = effective_budgets(pool, config).await?;
     if budgets.is_empty() {
@@ -228,7 +233,7 @@ pub async fn compute_budget_progress(
 
     let base = config.currency();
     let rates = fetch_exchange_rates(base).await;
-    let spend = category_spend_for_month(pool, config, month, &rates).await?;
+    let spend = category_spend_for_month(pool, config, month, scope, &rates).await?;
 
     let mut rows: Vec<BudgetProgress> = budgets
         .into_iter()
@@ -294,6 +299,7 @@ pub fn format_budget_progress_markdown(month: &str, base: &str, rows: &[BudgetPr
 
 async fn alert_already_sent(
     pool: &SqlitePool,
+    scope: &FinanceScope,
     month: &str,
     category: &str,
     threshold: i32,
@@ -301,8 +307,9 @@ async fn alert_already_sent(
     let norm = normalize_category(category);
     let row: Option<(i64,)> = sqlx::query_as(
         "SELECT 1 FROM spend_budget_alerts \
-         WHERE month = ? AND lower(category) = ? AND threshold = ?",
+         WHERE scope = ? AND month = ? AND lower(category) = ? AND threshold = ?",
     )
+    .bind(scope.key())
     .bind(month)
     .bind(&norm)
     .bind(threshold)
@@ -313,6 +320,7 @@ async fn alert_already_sent(
 
 async fn record_alert_sent(
     pool: &SqlitePool,
+    scope: &FinanceScope,
     month: &str,
     category: &str,
     threshold: i32,
@@ -320,9 +328,10 @@ async fn record_alert_sent(
     let now = Local::now().to_rfc3339();
     let display = display_category(category);
     sqlx::query(
-        "INSERT OR IGNORE INTO spend_budget_alerts (month, category, threshold, sent_at) \
-         VALUES (?, ?, ?, ?)",
+        "INSERT OR IGNORE INTO spend_budget_alerts (scope, month, category, threshold, sent_at) \
+         VALUES (?, ?, ?, ?, ?)",
     )
+    .bind(scope.key())
     .bind(month)
     .bind(&display)
     .bind(threshold)
@@ -332,13 +341,15 @@ async fn record_alert_sent(
     Ok(())
 }
 
-/// Find newly crossed 80/100 thresholds that have not been alerted yet (does not mark sent).
+/// Find newly crossed 80/100 thresholds in `scope` that have not been alerted to that scope
+/// yet (does not mark sent).
 pub async fn pending_budget_alerts(
     pool: &SqlitePool,
     config: &AppConfig,
     month: &str,
+    scope: &FinanceScope,
 ) -> Result<Vec<BudgetAlert>, sqlx::Error> {
-    let rows = compute_budget_progress(pool, config, month).await?;
+    let rows = compute_budget_progress(pool, config, month, scope).await?;
     let mut alerts = Vec::new();
 
     for row in rows {
@@ -346,7 +357,7 @@ pub async fn pending_budget_alerts(
             if row.pct + f64::EPSILON < threshold as f64 {
                 continue;
             }
-            if alert_already_sent(pool, month, &row.category, threshold).await? {
+            if alert_already_sent(pool, scope, month, &row.category, threshold).await? {
                 continue;
             }
             alerts.push(BudgetAlert {
@@ -367,14 +378,15 @@ pub async fn pending_budget_alerts(
     Ok(alerts)
 }
 
-/// Mark a threshold alert as sent for the month (dedupe).
+/// Mark a threshold alert as sent to `scope` for the month (dedupe).
 pub async fn mark_budget_alert_sent(
     pool: &SqlitePool,
+    scope: &FinanceScope,
     month: &str,
     category: &str,
     threshold: i32,
 ) -> Result<(), sqlx::Error> {
-    record_alert_sent(pool, month, category, threshold).await
+    record_alert_sent(pool, scope, month, category, threshold).await
 }
 
 /// Current local calendar month as YYYY-MM.
@@ -409,16 +421,18 @@ mod tests {
             .await
             .unwrap();
         let config = AppConfig::default();
-        let progress = compute_budget_progress(&pool, &config, "2026-08")
+        let progress = compute_budget_progress(&pool, &config, "2026-08", &FinanceScope::Joint)
             .await
             .unwrap();
         assert!(progress.is_empty());
         let display = format_budget_progress_markdown("2026-08", "CAD", &progress);
         assert!(display.contains("/budget set"));
-        assert!(pending_budget_alerts(&pool, &config, "2026-08")
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(
+            pending_budget_alerts(&pool, &config, "2026-08", &FinanceScope::Joint)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -472,6 +486,13 @@ mod tests {
         }
     }
 
+    fn alex() -> FinanceScope {
+        FinanceScope::Member {
+            id: "alex".into(),
+            owns_mailbox: true,
+        }
+    }
+
     async fn ledger_pool(rows: &[(f64, &str, &str, &str)]) -> SqlitePool {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
@@ -484,7 +505,10 @@ mod tests {
                 merchant TEXT, category TEXT, source_type TEXT
             );
             CREATE TABLE spend_budget_overrides (category TEXT, limit_amount REAL, updated_at TEXT);
-            CREATE TABLE spend_budget_alerts (month TEXT, category TEXT, threshold INTEGER, sent_at TEXT)",
+            CREATE TABLE spend_budget_alerts (scope TEXT, month TEXT, category TEXT, threshold INTEGER,
+                sent_at TEXT, PRIMARY KEY (scope, month, category, threshold));
+            CREATE TABLE finance_accounts (id TEXT PRIMARY KEY, owner TEXT);
+            INSERT INTO finance_accounts VALUES ('bank', 'alex'), ('shared', 'joint');",
         )
         .execute(&pool)
         .await
@@ -518,7 +542,7 @@ mod tests {
         ])
         .await;
         let config = AppConfig::default();
-        let totals = category_spend_for_month(&pool, &config, "2026-08", &HashMap::new())
+        let totals = category_spend_for_month(&pool, &config, "2026-08", &alex(), &HashMap::new())
             .await
             .unwrap();
         let by_name: HashMap<&str, f64> =
@@ -549,7 +573,7 @@ mod tests {
             }),
             ..AppConfig::default()
         };
-        let progress = compute_budget_progress(&pool, &config, "2026-08")
+        let progress = compute_budget_progress(&pool, &config, "2026-08", &alex())
             .await
             .unwrap();
         let spent: HashMap<&str, f64> = progress
@@ -559,6 +583,49 @@ mod tests {
         assert_eq!(
             spent,
             HashMap::from([("Food", 120.0), ("Subscription", 15.0), ("Groceries", 40.0)])
+        );
+    }
+
+    #[tokio::test]
+    async fn alerts_are_sent_once_per_scope() {
+        let pool = ledger_pool(&[]).await;
+        sqlx::query(
+            "INSERT INTO financial_ledger VALUES ('j', '2026-08-02T12:00:00+00:00', -100, ?, \
+             'shared', 'shop', 'Groceries', 'CSV_IMPORT')",
+        )
+        .bind(AppConfig::default().currency())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let config = AppConfig {
+            spend_budgets: Some(crate::family::SpendBudgets {
+                categories: HashMap::from([("Food".to_string(), 100.0)]),
+            }),
+            ..AppConfig::default()
+        };
+        let sam = FinanceScope::Member {
+            id: "sam".into(),
+            owns_mailbox: false,
+        };
+        let pending = pending_budget_alerts(&pool, &config, "2026-08", &alex())
+            .await
+            .unwrap();
+        assert_eq!(pending.len(), 2);
+        for alert in &pending {
+            mark_budget_alert_sent(&pool, &alex(), "2026-08", &alert.category, alert.threshold)
+                .await
+                .unwrap();
+        }
+        assert!(pending_budget_alerts(&pool, &config, "2026-08", &alex())
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            pending_budget_alerts(&pool, &config, "2026-08", &sam)
+                .await
+                .unwrap()
+                .len(),
+            2
         );
     }
 }
