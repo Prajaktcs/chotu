@@ -35,7 +35,7 @@ Most of the import plumbing has shipped. Build on it.
 3. **Email rows double-count CSV rows.** Email rows that fall inside an imported statement's date range are counted again, and their sign convention differs. Interac e-transfers between family members show up as `Other`, which counts as spending.
 4. **No account identity outside the filename.** The Wealthsimple credit card is just `credit-card`. Other banks' files may carry no account number at all.
 
-The foundation phase fixes these before any screen is built on top of them.
+Problems 1–3 are fixed in reports ([#203](https://github.com/Prajaktcs/chotu/pull/203)). Budgets name a group or a category from a fixed list, and email and statement categories map onto it. Email rows a statement covers, and Interac notifications, no longer count as spending. Problem 4 is part of F1.
 
 ---
 

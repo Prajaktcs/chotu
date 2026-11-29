@@ -3632,30 +3632,28 @@ async fn handle_monthly(
         date_str
     };
 
-    // Query all transactions for that month
-    let entries: Vec<chotu_common::FinancialLedgerEntry> =
-        match sqlx::query_as::<_, chotu_common::FinancialLedgerEntry>(
-            "SELECT id, timestamp, amount, currency, institution, merchant, category, source_type \
-         FROM financial_ledger \
-         WHERE strftime('%Y-%m', timestamp) = ? \
-         ORDER BY timestamp DESC",
+    // Query the month's effective transactions (household-timezone month)
+    let entries: Vec<chotu_common::FinancialLedgerEntry> = match async {
+        let (start, end) =
+            chotu_common::civil_month_bounds_utc(&target_month, config.resolved_tz())?;
+        Ok::<_, anyhow::Error>(
+            chotu_common::finance_category::effective_ledger_entries(pool, start, end).await?,
         )
-        .bind(&target_month)
-        .fetch_all(pool)
-        .await
-        {
-            Ok(res) => res,
-            Err(e) => {
-                eprintln!("Failed to fetch monthly transactions: {:?}", e);
-                send_signal(
-                    &bot,
-                    chat_id,
-                    "❌ Database error retrieving monthly ledger.",
-                )
-                .await?;
-                return Ok(());
-            }
-        };
+    }
+    .await
+    {
+        Ok(res) => res,
+        Err(e) => {
+            eprintln!("Failed to fetch monthly transactions: {:?}", e);
+            send_signal(
+                &bot,
+                chat_id,
+                "❌ Database error retrieving monthly ledger.",
+            )
+            .await?;
+            return Ok(());
+        }
+    };
 
     if entries.is_empty() {
         send_signal(

@@ -168,18 +168,19 @@ pub async fn get_daily_data(
 ) -> Result<(Vec<SimpleTx>, Vec<HealthFamilySummary>)> {
     let (start, end) = chotu_common::civil_day_bounds_utc(date, config.resolved_tz())?;
     // Query financials
-    let txs = sqlx::query_as::<_, SimpleTx>(
-        r#"
-        SELECT merchant, amount, category, currency, source_type
-        FROM financial_ledger
-        WHERE julianday(timestamp) >= julianday(?) AND julianday(timestamp) < julianday(?)
-        "#,
-    )
-    .bind(start)
-    .bind(end)
-    .fetch_all(pool)
-    .await
-    .context("Failed to query daily financials")?;
+    let txs = chotu_common::finance_category::effective_ledger_entries(pool, start, end)
+        .await
+        .context("Failed to query daily financials")?
+        .into_iter()
+        .rev()
+        .map(|entry| SimpleTx {
+            merchant: entry.merchant,
+            amount: entry.amount,
+            category: entry.category,
+            currency: entry.currency,
+            source_type: entry.source_type,
+        })
+        .collect();
     let healths = daily_health_summaries(pool, date, config).await?;
     Ok((txs, healths))
 }

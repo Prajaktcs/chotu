@@ -25,6 +25,18 @@ pub fn civil_day_bounds_utc(date: &str, timezone: Tz) -> Result<(DateTime<Utc>, 
     Ok((boundary(day)?, boundary(next)?))
 }
 
+/// `YYYY-MM` in `timezone` as a half-open UTC window, from the first civil day's start to the
+/// next month's first civil day's start.
+pub fn civil_month_bounds_utc(month: &str, timezone: Tz) -> Result<(DateTime<Utc>, DateTime<Utc>)> {
+    let first = NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d")?;
+    let next = first
+        .checked_add_months(chrono::Months::new(1))
+        .ok_or_else(|| anyhow!("Civil month overflow"))?;
+    let start = civil_day_bounds_utc(&first.format("%Y-%m-%d").to_string(), timezone)?.0;
+    let end = civil_day_bounds_utc(&next.format("%Y-%m-%d").to_string(), timezone)?.0;
+    Ok((start, end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -42,5 +54,16 @@ mod tests {
         assert_eq!((end - start).num_hours(), 23);
         let (start, end) = civil_day_bounds_utc("2011-12-30", chrono_tz::Pacific::Apia).unwrap();
         assert_eq!(start, end);
+    }
+
+    #[test]
+    fn civil_months_start_at_local_midnight() {
+        let toronto = chrono_tz::America::Toronto;
+        let (start, end) = civil_month_bounds_utc("2026-11", toronto).unwrap();
+        assert_eq!(start.to_rfc3339(), "2026-11-01T04:00:00+00:00");
+        assert_eq!(end.to_rfc3339(), "2026-12-01T05:00:00+00:00");
+        let (_, end) = civil_month_bounds_utc("2026-12", toronto).unwrap();
+        assert_eq!(end.to_rfc3339(), "2027-01-01T05:00:00+00:00");
+        assert!(civil_month_bounds_utc("2026-13", toronto).is_err());
     }
 }
