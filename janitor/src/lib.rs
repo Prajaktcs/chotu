@@ -9,6 +9,45 @@ pub mod csv_import;
 mod parser;
 mod watcher;
 
+/// A watched drop folder and the owner it gives the accounts first found in it.
+#[derive(Clone)]
+struct DropFolder {
+    path: PathBuf,
+    /// A member id, `joint`, or `None` for the root folder (accounts stay unowned).
+    owner: Option<String>,
+}
+
+/// The root drop folder plus one folder per member and one for joint accounts. A member
+/// whose id can't be a plain folder name gets no folder.
+fn drop_folders(drop_dir: &Path, config: &chotu_common::AppConfig) -> Vec<DropFolder> {
+    let mut folders = vec![DropFolder {
+        path: drop_dir.to_path_buf(),
+        owner: None,
+    }];
+    let owners = config
+        .family
+        .members
+        .iter()
+        .map(|member| member.id.as_str())
+        .chain([chotu_common::JOINT_OWNER]);
+    for owner in owners {
+        let plain = !owner.is_empty()
+            && owner
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            && !owner.eq_ignore_ascii_case("archive");
+        if plain {
+            folders.push(DropFolder {
+                path: drop_dir.join(owner),
+                owner: Some(owner.to_string()),
+            });
+        } else {
+            eprintln!("Janitor: member id {owner:?} can't name a drop folder; skipping it.");
+        }
+    }
+    folders
+}
+
 /// Main entry point to run the Janitor Agent.
 pub async fn run(pool: SqlitePool, config: chotu_common::AppConfig) -> Result<()> {
     println!("Janitor Agent starting up...");
@@ -19,64 +58,74 @@ pub async fn run(pool: SqlitePool, config: chotu_common::AppConfig) -> Result<()
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
     let drop_dir = PathBuf::from(home).join("chotu_drop");
     let archive_dir = drop_dir.join("archive");
+    let mut folders = drop_folders(&drop_dir, &config);
 
     println!("Ensuring watch directories exist...");
-    tokio::fs::create_dir_all(&drop_dir)
-        .await
-        .with_context(|| format!("Failed to create drop directory: {:?}", drop_dir))?;
+    for folder in &mut folders {
+        tokio::fs::create_dir_all(&folder.path)
+            .await
+            .with_context(|| format!("Failed to create drop directory: {:?}", folder.path))?;
+        // Watcher events carry canonical paths; match folders the same way.
+        folder.path = tokio::fs::canonicalize(&folder.path)
+            .await
+            .with_context(|| format!("Failed to resolve drop directory: {:?}", folder.path))?;
+    }
     tokio::fs::create_dir_all(&archive_dir)
         .await
         .with_context(|| format!("Failed to create archive directory: {:?}", archive_dir))?;
 
-    println!("Watching directory for batch drops: {:?}", drop_dir);
-
     let active_paths = Arc::new(Mutex::new(HashSet::<PathBuf>::new()));
-
-    // 1.5 Scan drop directory for existing files on startup
-    println!("Scanning drop directory for existing files: {:?}", drop_dir);
-    if let Ok(mut entries) = tokio::fs::read_dir(&drop_dir).await {
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let path = entry.path();
-            if path.is_file() && !path.starts_with(&archive_dir) {
-                println!("Found existing file on startup: {:?}", path);
-
-                // Track in active_paths to prevent concurrent watcher processing
+    let spawn_import = |path: PathBuf, owner: Option<String>| {
+        let pool = pool.clone();
+        let archive_dir = archive_dir.clone();
+        let active_paths = active_paths.clone();
+        let default_currency = default_currency.clone();
+        async move {
+            // Track in active_paths to prevent concurrent processing of one file.
+            if !active_paths.lock().await.insert(path.clone()) {
+                return;
+            }
+            tokio::spawn(async move {
+                if let Err(e) = watcher::wait_for_file_write_completion(&path).await {
+                    eprintln!("Error waiting for file stability for {:?}: {:?}", path, e);
+                } else if let Err(e) = process_dropped_file(
+                    &path,
+                    owner.as_deref(),
+                    &pool,
+                    &archive_dir,
+                    &default_currency,
+                )
+                .await
                 {
-                    let mut active = active_paths.lock().await;
-                    active.insert(path.clone());
+                    eprintln!("Failed to process file {:?}: {:?}", path, e);
                 }
+                active_paths.lock().await.remove(&path);
+            });
+        }
+    };
 
-                let path_clone = path.clone();
-                let pool_clone = pool.clone();
-                let archive_dir_clone = archive_dir.clone();
-                let active_paths_clone = active_paths.clone();
-                let default_currency_clone = default_currency.clone();
-
-                tokio::spawn(async move {
-                    if let Err(e) = watcher::wait_for_file_write_completion(&path_clone).await {
-                        eprintln!(
-                            "Error waiting for file stability for existing file {:?}: {:?}",
-                            path_clone, e
-                        );
-                    } else if let Err(e) = process_dropped_file(
-                        &path_clone,
-                        &pool_clone,
-                        &archive_dir_clone,
-                        &default_currency_clone,
-                    )
-                    .await
-                    {
-                        eprintln!("Failed to process existing file {:?}: {:?}", path_clone, e);
-                    }
-                    active_paths_clone.lock().await.remove(&path_clone);
-                });
+    // 1.5 Scan drop folders for existing files on startup
+    for folder in &folders {
+        println!(
+            "Scanning drop directory for existing files: {:?}",
+            folder.path
+        );
+        if let Ok(mut entries) = tokio::fs::read_dir(&folder.path).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let path = entry.path();
+                if path.is_file() {
+                    println!("Found existing file on startup: {:?}", path);
+                    spawn_import(path, folder.owner.clone()).await;
+                }
             }
         }
     }
 
     // 2. Start notify watcher
+    let watched: Vec<PathBuf> = folders.iter().map(|f| f.path.clone()).collect();
     let (_watcher, mut rx) =
-        watcher::watch_directory(&drop_dir).context("Failed to start directory watcher")?;
+        watcher::watch_directories(&watched).context("Failed to start directory watcher")?;
+    println!("Watching directories for batch drops: {:?}", watched);
 
     // 3. Process event stream
     while let Some(event_res) = rx.recv().await {
@@ -93,53 +142,18 @@ pub async fn run(pool: SqlitePool, config: chotu_common::AppConfig) -> Result<()
         }
 
         for path in event.paths {
-            // Ignore if path is not a file (directory/deleted) or is inside the archive folder
-            if !path.is_file() || path.starts_with(&archive_dir) {
+            // Only files directly inside a watched folder (never the archive).
+            let Some(folder) = folders
+                .iter()
+                .find(|f| path.parent() == Some(f.path.as_path()))
+            else {
+                continue;
+            };
+            if !path.is_file() {
                 continue;
             }
-
-            // Check if already processing
-            {
-                let mut active = active_paths.lock().await;
-                if active.contains(&path) {
-                    continue;
-                }
-                active.insert(path.clone());
-            }
-
-            let path_clone = path.clone();
-            let pool_clone = pool.clone();
-            let archive_dir_clone = archive_dir.clone();
-            let active_paths_clone = active_paths.clone();
-            let default_currency_clone = default_currency.clone();
-
-            // Spawn a task to process the file asynchronously, ensuring the main watcher thread doesn't block
-            tokio::spawn(async move {
-                println!("File mutation detected: {:?}", path_clone);
-
-                // Wait for file write to complete
-                if let Err(e) = watcher::wait_for_file_write_completion(&path_clone).await {
-                    eprintln!(
-                        "Error waiting for file stability for {:?}: {:?}",
-                        path_clone, e
-                    );
-                    active_paths_clone.lock().await.remove(&path_clone);
-                    return;
-                }
-
-                if let Err(e) = process_dropped_file(
-                    &path_clone,
-                    &pool_clone,
-                    &archive_dir_clone,
-                    &default_currency_clone,
-                )
-                .await
-                {
-                    eprintln!("Failed to process file {:?}: {:?}", path_clone, e);
-                }
-
-                active_paths_clone.lock().await.remove(&path_clone);
-            });
+            println!("File mutation detected: {:?}", path);
+            spawn_import(path, folder.owner.clone()).await;
         }
     }
 
@@ -148,6 +162,7 @@ pub async fn run(pool: SqlitePool, config: chotu_common::AppConfig) -> Result<()
 
 async fn process_dropped_file(
     path: &Path,
+    owner: Option<&str>,
     pool: &SqlitePool,
     archive_dir: &Path,
     default_currency: &str,
@@ -166,7 +181,7 @@ async fn process_dropped_file(
     match ext.as_str() {
         "csv" => {
             println!("CSV file detected. Initiating parsing: {}", filename);
-            let stats = csv_import::import_csv_file(path, pool, default_currency)
+            let stats = csv_import::import_csv_file(path, pool, default_currency, owner)
                 .await
                 .context("CSV import failure")?;
             println!(
@@ -319,4 +334,30 @@ async fn process_dropped_file(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_plain_member_and_joint_get_a_drop_folder() {
+        let mut config = chotu_common::AppConfig::default();
+        let mut odd = config.family.members[0].clone();
+        odd.id = "../escape".into();
+        config.family.members.push(odd);
+        let root = Path::new("/drop");
+        let folders: Vec<(PathBuf, Option<String>)> = drop_folders(root, &config)
+            .into_iter()
+            .map(|f| (f.path, f.owner))
+            .collect();
+        assert_eq!(
+            folders,
+            [
+                (root.to_path_buf(), None),
+                (root.join("alex"), Some("alex".into())),
+                (root.join("joint"), Some("joint".into())),
+            ]
+        );
+    }
 }

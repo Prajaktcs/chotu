@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::sync::mpsc::{channel, Receiver};
 
-/// Initializes the directory watcher and returns the watcher handler and event receiver channel.
-pub fn watch_directory(
-    path: &Path,
+/// Watches each directory (not recursively) and returns the watcher handle and event receiver.
+pub fn watch_directories(
+    paths: &[PathBuf],
 ) -> Result<(RecommendedWatcher, Receiver<notify::Result<Event>>)> {
     let (tx, rx) = channel(100);
 
@@ -21,9 +21,11 @@ pub fn watch_directory(
     )
     .context("Failed to create RecommendedWatcher")?;
 
-    watcher
-        .watch(path, RecursiveMode::NonRecursive)
-        .context("Failed to register watched path")?;
+    for path in paths {
+        watcher
+            .watch(path, RecursiveMode::NonRecursive)
+            .with_context(|| format!("Failed to register watched path {path:?}"))?;
+    }
 
     Ok((watcher, rx))
 }

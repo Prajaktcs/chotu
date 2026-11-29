@@ -4,6 +4,25 @@ Ledger summaries, category budgets, portfolio net worth, and multi-model stock r
 
 Ledger rows come from email triage (Streamer) and `~/chotu_drop/` imports (Janitor). Portfolio holdings sync from dropped statements.
 
+## Who sees what
+
+Every finance reply is scoped by account owner:
+
+| Where | Sees |
+| :--- | :--- |
+| A member's DM | That member's accounts and joint accounts. The member who owns the triaged mailbox also sees email-triage and receipt rows. |
+| Household group | Joint accounts only. |
+
+An account gets its owner from the folder its first CSV was dropped in:
+
+| Folder | Owner |
+| :--- | :--- |
+| `~/chotu_drop/<member id>/` | That member |
+| `~/chotu_drop/joint/` | Joint |
+| `~/chotu_drop/` | None. Nobody sees the account until an owner is set. |
+
+A folder never replaces an owner the account already has. To set or change one, list the account under `finance.accounts` in `config.yaml` (see `config.yaml.example`) and restart. Config wins over the folder. While any account has no owner, `/monthly` and `/budget` end with a note saying how many.
+
 Reports never count a transaction twice. An email-triage row is left out when an imported statement has a row with the same amount within 3 days. Interac e-transfer notifications from email count as transfers, not spending.
 
 ---
@@ -57,7 +76,9 @@ A budget names either a **group** or a **category**. A group covers every catego
 | Fees and taxes | Fees, Taxes |
 | Other | Uncategorized, and any category the list doesn't know |
 
-Bank and email categories are mapped onto this list when reports are built, so email's `Food` and a statement's `Restaurants` land in the same group. Income, Transfer and Investment never count as spending. Mid-month alerts at **80%** and **100%** fan out to linked DMs (+ optional `SIGNAL_GROUP_ID`).
+Bank and email categories are mapped onto this list when reports are built, so email's `Food` and a statement's `Restaurants` land in the same group. Income, Transfer and Investment never count as spending.
+
+Budgets are household-wide, but progress counts only the spending the conversation can see. In a DM that's your accounts plus joint ones; in the group, joint accounts only. Mid-month alerts at **80%** and **100%** go to each linked member's DM, once per member, on that member's spending. The group gets no alerts.
 
 Plain text: `how's food budget`.
 

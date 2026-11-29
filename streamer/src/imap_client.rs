@@ -250,18 +250,7 @@ async fn process_new_emails<T>(
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + Sync + std::fmt::Debug,
 {
-    let email_user = std::env::var("CHOTU_EMAIL_USER").ok();
-    let mut assigned_to_member = None;
-    if let Some(ref user) = email_user {
-        for member in &config.family.members {
-            if let Some(ref cal) = member.calendar {
-                if cal.email.to_lowercase() == user.to_lowercase() {
-                    assigned_to_member = Some(member.id.clone());
-                    break;
-                }
-            }
-        }
-    }
+    let assigned_to_member = chotu_common::mailbox_owner(config).map(|member| member.id.clone());
 
     // Search for unseen emails
     let uids = session
