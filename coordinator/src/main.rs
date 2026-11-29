@@ -185,8 +185,13 @@ async fn load_config_then_init_db(
     let missing = chotu_common::finance_accounts::apply_account_owners(&pool, &config)
         .await
         .context("Failed to apply finance.accounts owners")?;
-    for account in missing {
-        eprintln!("Config warning: finance.accounts lists {account:?}, which no imported CSV has named yet.");
+    // Account IDs carry account numbers, so log only how many.
+    if !missing.is_empty() {
+        eprintln!(
+            "Config warning: {} finance.accounts entr{} name an account no imported CSV has named yet.",
+            missing.len(),
+            if missing.len() == 1 { "y" } else { "ies" }
+        );
     }
     let unowned = chotu_common::finance_accounts::unowned_account_count(&pool)
         .await
