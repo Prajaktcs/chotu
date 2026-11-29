@@ -171,12 +171,18 @@ describe("Goals and Trends", () => {
     expect(await screen.findByRole("header", { name: "No goals set" })).toBeTruthy();
   });
 
-  it("averages days with a summary against the goals", async () => {
+  it("shows which days met each goal, with finished-day averages", async () => {
     await renderRouter("./src/app", { initialUrl: "/food/trends" });
-    expect(await screen.findByText("Oct 21 – Oct 27 · 2 of 7 days with a summary")).toBeTruthy();
-    expect(screen.getByLabelText("Calories: 2075 kcal of 2200 kcal goal")).toBeTruthy();
-    expect(screen.getByLabelText("Carbs: 210 g")).toBeTruthy();
-    expect(screen.getByLabelText("Tue, Oct 27: 2310 kcal, 160 grams protein")).toBeTruthy();
+    expect(await screen.findByText("Oct 21 – Oct 27 · 2 of 7 days logged")).toBeTruthy();
+    // Oct 25 missed every goal; today (Oct 27) has already met all three.
+    expect(screen.getByText("1 of 2 days")).toBeTruthy();
+    expect(screen.getByLabelText("Sun, Oct 25: 0 of 3 goals met")).toBeTruthy();
+    expect(screen.getByLabelText("Tue, Oct 27: all 3 goals met")).toBeTruthy();
+    expect(screen.getByLabelText("Mon, Oct 26: nothing logged")).toBeTruthy();
+    expect(screen.getByRole("header", { name: "Protein" })).toBeTruthy();
+    expect(screen.getByText("Goal 150 g or more · avg 121 g")).toBeTruthy();
+    expect(screen.getByText("Goal 2200 kcal ± 10% · avg 1840 kcal")).toBeTruthy();
+    expect(screen.getByLabelText("Carbs: 180 g")).toBeTruthy();
     expect(calls.find((call) => call.path === "/v1/food/trends")?.search).toBe("?days=28");
   });
 });
