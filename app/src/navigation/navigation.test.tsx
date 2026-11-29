@@ -71,7 +71,7 @@ describe("sections", () => {
       "Activity",
     );
     // Sections whose tabs aren't built yet stay unavailable (see the drawer test).
-    for (const id of ["finance", "memory"]) {
+    for (const id of ["memory"]) {
       const section = sections.find((candidate) => candidate.id === id)!;
       expect(section.tabs.every((tab) => tab.screen === undefined)).toBe(true);
     }
@@ -95,11 +95,10 @@ describe("phone drawer", () => {
     await openDrawer();
     expect(screen.getByText("Alex")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Today" })).toBeSelected();
-    for (const name of ["Fitness", "Nutrition", "Wellbeing", "Tasks", "Settings"]) {
+    for (const name of ["Fitness", "Nutrition", "Wellbeing", "Tasks", "Finance", "Settings"]) {
       expect(screen.getByRole("button", { name })).toBeEnabled();
     }
     expect(router.getPathname()).toBe("/today");
-    expect(screen.getByRole("button", { name: "Finance, coming later" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Memory, coming later" })).toBeDisabled();
 
     await fireEvent.press(screen.getByRole("button", { name: "Close section navigation" }));

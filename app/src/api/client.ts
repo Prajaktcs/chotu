@@ -16,6 +16,12 @@ import type {
   AddMealRequest,
   EditMealRequest,
   ErrorBody,
+  FinanceAccountsResponse,
+  FinanceCategoriesResponse,
+  FinanceOverviewResponse,
+  FinanceTransaction,
+  FinanceTransactionEditRequest,
+  FinanceTransactionsResponse,
   FoodDayResponse,
   FoodTrendsResponse,
   Health,
@@ -117,6 +123,20 @@ export type ApiClient = {
   ): Promise<CheckinsResponse>;
   deleteCheckin(date: string, conditionId: string, requestId: string): Promise<CheckinsResponse>;
   healthTrends(days: number): Promise<HealthTrendsResponse>;
+  financeCategories(): Promise<FinanceCategoriesResponse>;
+  financeAccounts(): Promise<FinanceAccountsResponse>;
+  /** At most 90 days, inclusive; the last 30 by default. */
+  financeTransactions(query?: {
+    from?: string;
+    to?: string;
+    hidden?: boolean;
+  }): Promise<FinanceTransactionsResponse>;
+  editTransaction(
+    transactionId: string,
+    edit: FinanceTransactionEditRequest,
+    requestId: string,
+  ): Promise<FinanceTransaction>;
+  financeOverview(month?: string): Promise<FinanceOverviewResponse>;
 };
 
 export function createApiClient(config: ApiClientConfig): ApiClient {
@@ -238,6 +258,36 @@ export function createApiClient(config: ApiClientConfig): ApiClient {
       }),
     healthTrends: (days) =>
       request({ method: "GET", path: `/v1/health/trends?days=${days}`, auth: true }),
+    financeCategories: () => request({ method: "GET", path: "/v1/finance/categories", auth: true }),
+    financeAccounts: () => request({ method: "GET", path: "/v1/finance/accounts", auth: true }),
+    financeTransactions: (query = {}) => {
+      const params = new URLSearchParams();
+      if (query.from) params.set("from", query.from);
+      if (query.to) params.set("to", query.to);
+      if (query.hidden) params.set("hidden", "true");
+      const search = params.toString();
+      return request({
+        method: "GET",
+        path: `/v1/finance/transactions${search ? `?${search}` : ""}`,
+        auth: true,
+      });
+    },
+    editTransaction: (transactionId, edit, idempotencyKey) =>
+      request({
+        method: "PATCH",
+        path: `/v1/finance/transactions/${encodeURIComponent(transactionId)}`,
+        auth: true,
+        body: edit,
+        idempotencyKey,
+      }),
+    financeOverview: (month) =>
+      request({
+        method: "GET",
+        path: month
+          ? `/v1/finance/overview?month=${encodeURIComponent(month)}`
+          : "/v1/finance/overview",
+        auth: true,
+      }),
     completeTask: (taskId, idempotencyKey) =>
       request({
         method: "POST",

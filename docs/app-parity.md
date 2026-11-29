@@ -71,7 +71,7 @@ Audited on 2026-11-01 against `coordinator/src/signal.rs` (`parse_command`), `co
 
 | Section | Signal | Status |
 | --- | --- | --- |
-| Finance | `/status` spending part, `/monthly`, `/budget`, `/networth`, `/research` | Deferred. The section is reserved in navigation and shown as **Coming later**. Planned separately. |
+| Finance | `/status` spending part, `/monthly`, `/budget`, `/networth`, `/research` | Partly shipped. **Overview** shows a month's income, spending, spending by group, budgets and each account's last import. **Transactions** lists up to 90 days and edits a row's category, merchant, notes or hidden flag. **Budgets** shows progress. Setting budgets (`/budget set`), Trends, `/networth` and `/research` stay in Signal for now. See [Finance plan](finance-spec.md). |
 | Memory | `/memory <question>`, `/memory reindex` | Deferred. Reserved and shown as **Coming later**. Planned separately. |
 
 ## Contracts for new workflows
@@ -104,6 +104,6 @@ Wellbeing is the condition/symptom section formerly labelled Health ([#186](http
 | Nutrition | Today `/food` · Food log `/food/log` · Goals `/food/goals` · Trends `/food/trends` |
 | Wellbeing | Overview `/wellbeing` · Check-ins `/wellbeing/check-ins` · Conditions `/wellbeing/conditions` · Trends `/wellbeing/trends` |
 | Tasks | Today `/tasks` · Upcoming `/tasks/upcoming` · Completed `/tasks/completed` · Trends `/tasks/trends` |
-| Finance | Overview · Transactions · Budgets · Trends (future) |
+| Finance | Overview · Transactions · Budgets · Trends (Trends not built yet) |
 | Memory | Overview · Memories · Topics · Activity (future) |
 | Settings | `/settings` |
