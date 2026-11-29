@@ -508,6 +508,9 @@ mod tests {
             CREATE TABLE spend_budget_alerts (scope TEXT, month TEXT, category TEXT, threshold INTEGER,
                 sent_at TEXT, PRIMARY KEY (scope, month, category, threshold));
             CREATE TABLE finance_accounts (id TEXT PRIMARY KEY, owner TEXT);
+            CREATE TABLE finance_txn_overrides (ledger_id TEXT PRIMARY KEY, category TEXT,
+                merchant TEXT, notes TEXT, hidden INTEGER NOT NULL DEFAULT 0,
+                updated_by TEXT NOT NULL, updated_at TEXT NOT NULL);
             INSERT INTO finance_accounts VALUES ('bank', 'alex'), ('shared', 'joint');",
         )
         .execute(&pool)

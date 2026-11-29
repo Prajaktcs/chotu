@@ -3,6 +3,7 @@
 
 mod calendar;
 mod exercise_demos;
+mod finance;
 mod food;
 mod idempotency;
 mod media;
@@ -233,7 +234,15 @@ fn router(auth: Arc<DeviceAuth>, state: ApiState) -> Router {
         .route("/v1/status/tip", get(status::get_tip))
         .route("/v1/calendar", get(calendar::get_calendar))
         .route("/v1/plan", get(plan::get_plan).post(plan::generate_plan))
-        .route("/v1/plan/regenerate", post(plan::regenerate_plan));
+        .route("/v1/plan/regenerate", post(plan::regenerate_plan))
+        .route("/v1/finance/categories", get(finance::get_categories))
+        .route("/v1/finance/accounts", get(finance::get_accounts))
+        .route("/v1/finance/transactions", get(finance::get_transactions))
+        .route(
+            "/v1/finance/transactions/{id}",
+            patch(finance::patch_transaction),
+        )
+        .route("/v1/finance/overview", get(finance::get_overview));
     with_auth(auth, state, protected)
 }
 

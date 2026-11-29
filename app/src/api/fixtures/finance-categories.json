@@ -1,0 +1,149 @@
+{
+  "categories": [
+    {
+      "name": "Groceries",
+      "group": "Food",
+      "kind": "expense"
+    },
+    {
+      "name": "Restaurants",
+      "group": "Food",
+      "kind": "expense"
+    },
+    {
+      "name": "Coffee",
+      "group": "Food",
+      "kind": "expense"
+    },
+    {
+      "name": "Bars and nightlife",
+      "group": "Food",
+      "kind": "expense"
+    },
+    {
+      "name": "Food and drink",
+      "group": "Food",
+      "kind": "expense"
+    },
+    {
+      "name": "Shopping",
+      "group": "Shopping",
+      "kind": "expense"
+    },
+    {
+      "name": "Clothing",
+      "group": "Shopping",
+      "kind": "expense"
+    },
+    {
+      "name": "Beauty",
+      "group": "Shopping",
+      "kind": "expense"
+    },
+    {
+      "name": "Gas, parking, and tolls",
+      "group": "Transport",
+      "kind": "expense"
+    },
+    {
+      "name": "Taxis and rideshares",
+      "group": "Transport",
+      "kind": "expense"
+    },
+    {
+      "name": "Public transit",
+      "group": "Transport",
+      "kind": "expense"
+    },
+    {
+      "name": "Transport",
+      "group": "Transport",
+      "kind": "expense"
+    },
+    {
+      "name": "Utilities",
+      "group": "Bills",
+      "kind": "expense"
+    },
+    {
+      "name": "Subscriptions",
+      "group": "Bills",
+      "kind": "expense"
+    },
+    {
+      "name": "Insurance",
+      "group": "Bills",
+      "kind": "expense"
+    },
+    {
+      "name": "Home and auto",
+      "group": "Home",
+      "kind": "expense"
+    },
+    {
+      "name": "Maintenance",
+      "group": "Home",
+      "kind": "expense"
+    },
+    {
+      "name": "Services",
+      "group": "Home",
+      "kind": "expense"
+    },
+    {
+      "name": "Medical",
+      "group": "Health",
+      "kind": "expense"
+    },
+    {
+      "name": "Entertainment",
+      "group": "Entertainment",
+      "kind": "expense"
+    },
+    {
+      "name": "Travel",
+      "group": "Travel",
+      "kind": "expense"
+    },
+    {
+      "name": "Kids' activities",
+      "group": "Family",
+      "kind": "expense"
+    },
+    {
+      "name": "Education",
+      "group": "Family",
+      "kind": "expense"
+    },
+    {
+      "name": "Fees",
+      "group": "Fees and taxes",
+      "kind": "expense"
+    },
+    {
+      "name": "Taxes",
+      "group": "Fees and taxes",
+      "kind": "expense"
+    },
+    {
+      "name": "Uncategorized",
+      "group": "Other",
+      "kind": "expense"
+    },
+    {
+      "name": "Income",
+      "group": "Income",
+      "kind": "income"
+    },
+    {
+      "name": "Transfer",
+      "group": "Transfers",
+      "kind": "transfer"
+    },
+    {
+      "name": "Investment",
+      "group": "Investments",
+      "kind": "investment"
+    }
+  ]
+}
