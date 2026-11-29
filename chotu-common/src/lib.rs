@@ -5,6 +5,7 @@ pub mod civil_day;
 pub mod database;
 pub mod due_parse;
 pub mod family;
+pub mod finance_category;
 pub mod finnhub;
 pub mod food_parse;
 pub mod food_tags;
@@ -32,7 +33,7 @@ pub use calendar::{
     schedule_timed_block, CalendarError, CalendarEvent, GoogleCalendarClient,
     TASK_CALENDAR_DURATION_MINUTES,
 };
-pub use civil_day::civil_day_bounds_utc;
+pub use civil_day::{civil_day_bounds_utc, civil_month_bounds_utc};
 pub use database::{
     complete_all_open_tasks, init_db, list_completable_open_tasks, write_food_signal_context,
     CompletedTaskRow, FoodSignalContext,

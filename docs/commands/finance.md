@@ -4,6 +4,8 @@ Ledger summaries, category budgets, portfolio net worth, and multi-model stock r
 
 Ledger rows come from email triage (Streamer) and `~/chotu_drop/` imports (Janitor). Portfolio holdings sync from dropped statements.
 
+Reports never count a transaction twice. An email-triage row is left out when an imported statement has a row with the same amount within 3 days. Interac e-transfer notifications from email count as transfers, not spending.
+
 ---
 
 ## `/status`
@@ -37,7 +39,25 @@ Plain text: `monthly spend`.
 | `/budget set Food 800` | Override / set a category cap |
 | `/budget clear Entertainment` | Remove a `/budget set` override |
 
-YAML `spend_budgets` are the baseline; `/budget set` overrides merge on top. Mid-month alerts at **80%** and **100%** fan out to linked DMs (+ optional `SIGNAL_GROUP_ID`).
+YAML `spend_budgets` are the baseline; `/budget set` overrides merge on top.
+
+A budget names either a **group** or a **category**. A group covers every category in it, so `Food` counts groceries, restaurants, coffee and bars together.
+
+| Group | Categories |
+| :--- | :--- |
+| Food | Groceries, Restaurants, Coffee, Bars and nightlife, Food and drink |
+| Shopping | Shopping, Clothing, Beauty |
+| Transport | Gas, parking, and tolls; Taxis and rideshares; Public transit; Transport |
+| Bills | Utilities, Subscriptions, Insurance |
+| Home | Home and auto, Maintenance, Services |
+| Health | Medical |
+| Entertainment | Entertainment |
+| Travel | Travel |
+| Family | Kids' activities, Education |
+| Fees and taxes | Fees, Taxes |
+| Other | Uncategorized, and any category the list doesn't know |
+
+Bank and email categories are mapped onto this list when reports are built, so email's `Food` and a statement's `Restaurants` land in the same group. Income, Transfer and Investment never count as spending. Mid-month alerts at **80%** and **100%** fan out to linked DMs (+ optional `SIGNAL_GROUP_ID`).
 
 Plain text: `how's food budget`.
 

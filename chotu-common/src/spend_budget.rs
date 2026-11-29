@@ -6,7 +6,10 @@ use chrono::Local;
 use sqlx::SqlitePool;
 
 use crate::agenda::escape_md;
-use crate::{expense_contribution, fetch_exchange_rates, AppConfig};
+use crate::finance_category::{
+    budget_covers, canonical_category, effective_ledger_entries, CategoryKind, FinanceCategory,
+};
+use crate::{civil_month_bounds_utc, expense_contribution, fetch_exchange_rates, AppConfig};
 
 pub const BUDGET_THRESHOLDS: [i32; 2] = [80, 100];
 
@@ -176,33 +179,21 @@ pub async fn clear_budget_override(pool: &SqlitePool, category: &str) -> Result<
     Ok(result.rows_affected() > 0)
 }
 
-#[derive(Debug, Clone, sqlx::FromRow)]
-struct LedgerSpendRow {
-    amount: f64,
-    currency: String,
-    category: String,
-    source_type: String,
-}
-
+/// Spending in `month` (YYYY-MM, household timezone) per canonical category, in base currency.
 async fn category_spend_for_month(
     pool: &SqlitePool,
     config: &AppConfig,
     month: &str,
     rates: &HashMap<String, f64>,
-) -> Result<HashMap<String, f64>, sqlx::Error> {
-    let entries: Vec<LedgerSpendRow> = sqlx::query_as(
-        "SELECT amount, currency, category, source_type \
-         FROM financial_ledger \
-         WHERE strftime('%Y-%m', timestamp) = ?",
-    )
-    .bind(month)
-    .fetch_all(pool)
-    .await?;
+) -> Result<Vec<(FinanceCategory, f64)>, sqlx::Error> {
+    let (start, end) = civil_month_bounds_utc(month, config.resolved_tz())
+        .map_err(|e| sqlx::Error::Protocol(format!("invalid budget month {month:?}: {e}")))?;
+    let entries = effective_ledger_entries(pool, start, end).await?;
 
-    let mut totals: HashMap<String, f64> = HashMap::new();
+    let mut totals: Vec<(FinanceCategory, f64)> = Vec::new();
     for entry in &entries {
-        let norm = normalize_category(&entry.category);
-        if norm.is_empty() || norm == "income" {
+        let category = canonical_category(&entry.category);
+        if category.kind != CategoryKind::Expense {
             continue;
         }
         let amt = config.convert_to_base(
@@ -210,8 +201,15 @@ async fn category_spend_for_month(
             &entry.currency,
             rates,
         );
-        if amt != 0.0 {
-            *totals.entry(norm).or_insert(0.0) += amt;
+        if amt == 0.0 {
+            continue;
+        }
+        match totals
+            .iter_mut()
+            .find(|(c, _)| c.name.eq_ignore_ascii_case(&category.name))
+        {
+            Some((_, total)) => *total += amt,
+            None => totals.push((category, amt)),
         }
     }
     Ok(totals)
@@ -236,9 +234,10 @@ pub async fn compute_budget_progress(
         .into_iter()
         .map(|(category, limit)| {
             let spent = spend
-                .get(&normalize_category(&category))
-                .copied()
-                .unwrap_or(0.0);
+                .iter()
+                .filter(|(c, _)| budget_covers(&category, c))
+                .map(|(_, amount)| amount)
+                .sum::<f64>();
             let pct = if limit > 0.0 {
                 (spent / limit) * 100.0
             } else {
@@ -473,52 +472,93 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn category_spend_nets_csv_refunds_and_preserves_legacy_expenses() {
+    async fn ledger_pool(rows: &[(f64, &str, &str, &str)]) -> SqlitePool {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
             .unwrap();
-        sqlx::query(
+        sqlx::raw_sql(
             "CREATE TABLE financial_ledger (
-                timestamp TEXT, amount REAL, currency TEXT, category TEXT, source_type TEXT
-            )",
+                id TEXT, timestamp TEXT, amount REAL, currency TEXT, institution TEXT,
+                merchant TEXT, category TEXT, source_type TEXT
+            );
+            CREATE TABLE spend_budget_overrides (category TEXT, limit_amount REAL, updated_at TEXT);
+            CREATE TABLE spend_budget_alerts (month TEXT, category TEXT, threshold INTEGER, sent_at TEXT)",
         )
         .execute(&pool)
         .await
         .unwrap();
-        let config = AppConfig::default();
-        for (amount, category, source, timestamp) in [
-            (-120.0, "Food", "CSV_IMPORT", "2026-08-01"),
-            (25.0, "Food", "CSV_IMPORT", "2026-08-02"),
+        for (i, (amount, category, source, day)) in rows.iter().enumerate() {
+            sqlx::query("INSERT INTO financial_ledger VALUES (?, ?, ?, ?, 'bank', 'shop', ?, ?)")
+                .bind(i.to_string())
+                .bind(format!("{day}T12:00:00+00:00"))
+                .bind(amount)
+                .bind(AppConfig::default().currency())
+                .bind(category)
+                .bind(source)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        pool
+    }
+
+    #[tokio::test]
+    async fn category_spend_nets_csv_refunds_and_preserves_legacy_expenses() {
+        let pool = ledger_pool(&[
+            (-120.0, "Restaurants", "CSV_IMPORT", "2026-08-01"),
+            (25.0, "Restaurants", "CSV_IMPORT", "2026-08-02"),
             (30.0, "Food", "EMAIL_STREAM", "2026-08-03"),
             (-10.0, "Food", "BATCH_DROP", "2026-08-04"),
             (-500.0, "Transfer", "CSV_IMPORT", "2026-08-05"),
             (-600.0, "Investment", "CSV_IMPORT", "2026-08-06"),
             (1000.0, "Income", "CSV_IMPORT", "2026-08-07"),
-            (-900.0, "Food", "CSV_IMPORT", "2026-07-31"),
-        ] {
-            sqlx::query(
-                "INSERT INTO financial_ledger
-                 (timestamp, amount, currency, category, source_type) VALUES (?, ?, ?, ?, ?)",
-            )
-            .bind(timestamp)
-            .bind(amount)
-            .bind(config.currency())
-            .bind(category)
-            .bind(source)
-            .execute(&pool)
-            .await
-            .unwrap();
-        }
+            (-900.0, "Restaurants", "CSV_IMPORT", "2026-07-30"),
+        ])
+        .await;
+        let config = AppConfig::default();
         let totals = category_spend_for_month(&pool, &config, "2026-08", &HashMap::new())
             .await
             .unwrap();
-        assert_eq!(totals["food"], 135.0);
-        assert_eq!(totals.values().sum::<f64>(), 135.0);
-        assert!(!totals.contains_key("income"));
-        assert!(!totals.contains_key("transfer"));
-        assert!(!totals.contains_key("investment"));
+        let by_name: HashMap<&str, f64> =
+            totals.iter().map(|(c, v)| (c.name.as_str(), *v)).collect();
+        assert_eq!(
+            by_name,
+            HashMap::from([("Restaurants", 95.0), ("Food and drink", 40.0)])
+        );
+    }
+
+    #[tokio::test]
+    async fn group_budgets_cover_every_category_in_the_group() {
+        let pool = ledger_pool(&[
+            (-60.0, "Restaurants", "CSV_IMPORT", "2026-08-01"),
+            (-40.0, "Groceries", "CSV_IMPORT", "2026-08-02"),
+            (20.0, "Food", "EMAIL_STREAM", "2026-08-03"),
+            (-15.0, "Subscriptions", "CSV_IMPORT", "2026-08-04"),
+            (-5.0, "Other shopping", "CSV_IMPORT", "2026-08-05"),
+        ])
+        .await;
+        let config = AppConfig {
+            spend_budgets: Some(crate::family::SpendBudgets {
+                categories: HashMap::from([
+                    ("Food".to_string(), 200.0),
+                    ("Subscription".to_string(), 30.0),
+                    ("Groceries".to_string(), 100.0),
+                ]),
+            }),
+            ..AppConfig::default()
+        };
+        let progress = compute_budget_progress(&pool, &config, "2026-08")
+            .await
+            .unwrap();
+        let spent: HashMap<&str, f64> = progress
+            .iter()
+            .map(|row| (row.category.as_str(), row.spent))
+            .collect();
+        assert_eq!(
+            spent,
+            HashMap::from([("Food", 120.0), ("Subscription", 15.0), ("Groceries", 40.0)])
+        );
     }
 }
