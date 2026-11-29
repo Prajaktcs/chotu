@@ -21,7 +21,7 @@ An account gets its owner from the folder its first CSV was dropped in:
 | `~/chotu_drop/joint/` | Joint |
 | `~/chotu_drop/` | None. Nobody sees the account until an owner is set. |
 
-A folder never replaces an owner the account already has. To set or change one, list the account under `finance.accounts` in `config.yaml` (see `config.yaml.example`) and restart. Config wins over the folder. While any account has no owner, `/monthly` and `/budget` end with a note saying how many.
+A folder never replaces an owner the account already has. To set or change one, list the account under `finance.accounts` in `config.yaml` (see `config.yaml.example`) and restart. `sqlite3 chotu.db "SELECT id FROM finance_accounts WHERE owner IS NULL"` lists the accounts that still need one. Config wins over the folder. While any account has no owner, `/monthly` and `/budget` end with a note saying how many.
 
 Reports never count a transaction twice. An email-triage row is left out when an imported statement has a row with the same amount within 3 days. Interac e-transfer notifications from email count as transfers, not spending.
 

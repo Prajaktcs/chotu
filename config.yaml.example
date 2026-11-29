@@ -129,8 +129,10 @@ spend_budgets:
     Entertainment: 200
     Subscription: 150
 
-# Optional finance account owners. Keys are account IDs, `<Bank>:<account id>`
-# (the startup log lists accounts with no owner). Values are a member id or
+# Optional finance account owners. Keys are account IDs, `<Bank>:<account id>`;
+# list the unowned ones with
+#   sqlite3 chotu.db "SELECT id FROM finance_accounts WHERE owner IS NULL"
+# Values are a member id or
 # `joint`. A member sees their own accounts plus joint ones; the household group
 # sees joint accounts only. An account with no owner is visible to nobody.
 # These entries win over the owner a drop folder gave the account.
