@@ -7,6 +7,7 @@ use tokio::sync::Mutex;
 
 pub mod csv_import;
 mod parser;
+pub mod reconcile;
 mod watcher;
 
 /// A watched drop folder and the owner it gives the accounts first found in it.

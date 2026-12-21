@@ -35,7 +35,9 @@ The important line: **historical data stays local.** Mail is parsed by a local L
 
 Email triage and Signal intent routing start with a local Jev-compatible decision model (`OLLAMA_DECISION_MODEL`, default `tev1:0.8b`). Uncertain classifications and extraction of details stay with the local Ollama chat model; neither classifier uses a hosted service.
 
-What leaves is temporary: processing and extraction the mini cannot do yet. A food photo or a scanned PDF, a barcode lookup, a research panel, a live quote. That is an API call for a job, not a standing copy of the household. When the call is done, the record that remains is here.
+**Optional exception for bank sync.** [Plaid](docs/plaid.md) processes and may retain linked financial data. It is disabled by default. CSV imports remain local.
+
+For the default setup, what leaves is temporary: processing and extraction the mini cannot do yet. A food photo or a scanned PDF, a barcode lookup, a research panel, a live quote. That is an API call for a job, not a standing copy of the household. When the call is done, the record that remains is here.
 
 The Android app sends the selected profile, workout sets (exercise, weight, reps,
 time and request ID), undo/Done and task complete/snooze actions to the mini's

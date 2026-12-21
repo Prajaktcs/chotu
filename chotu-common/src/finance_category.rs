@@ -129,7 +129,7 @@ pub fn budget_covers(budget: &str, category: &FinanceCategory) -> bool {
     }
 }
 
-/// Email rows a CSV statement already covers: same absolute amount, within this many days.
+/// Email rows a bank statement already covers: same absolute amount, within this many days.
 /// Email-extracted currencies are unreliable, so the currency is not compared.
 pub const EMAIL_MATCH_WINDOW_DAYS: f64 = 3.0;
 
@@ -182,7 +182,7 @@ impl From<ScopedRow> for ScopedTransaction {
 }
 
 /// Ledger rows `scope` may see, newest first. `window` limits them to `[start, end)` and `id`
-/// to one row. Email-triage rows that a CSV statement row already covers are left out, so a
+/// to one row. Email-triage rows that a bank statement row already covers are left out, so a
 /// transfer or purchase is never counted twice; the statement match ignores scope, since it's
 /// the same transaction, counted once under the account that made it. Hidden rows are left
 /// out unless `include_hidden`.
@@ -209,13 +209,13 @@ async fn scoped_rows<'e>(
            AND (?4 OR COALESCE(o.hidden, 0) = 0) \
            AND NOT (l.source_type = 'EMAIL_STREAM' AND EXISTS ( \
                SELECT 1 FROM financial_ledger c \
-               WHERE c.source_type = 'CSV_IMPORT' \
+               WHERE c.source_type IN ('CSV_IMPORT','PLAID') \
                  AND abs(abs(c.amount) - abs(l.amount)) < 0.005 \
                  AND abs(julianday(c.timestamp) - julianday(l.timestamp)) <= ?5)) \
-           AND ((l.source_type = 'CSV_IMPORT' AND EXISTS ( \
+           AND ((l.source_type IN ('CSV_IMPORT','PLAID') AND EXISTS ( \
                    SELECT 1 FROM finance_accounts a WHERE a.id = l.institution \
                      AND (a.owner = 'joint' OR lower(a.owner) = lower(?6)))) \
-                OR (l.source_type != 'CSV_IMPORT' AND ?7)) \
+                OR (l.source_type NOT IN ('CSV_IMPORT','PLAID') AND ?7)) \
          ORDER BY l.timestamp DESC, l.id",
     )
     .bind(start)
@@ -450,6 +450,7 @@ mod tests {
             (day, -1.0, "Wealthsimple:X", "Coffee", "CSV_IMPORT"),
             (day, -2.0, "Bank:sam", "Coffee", "CSV_IMPORT"),
             (day, -3.0, "Bank:joint", "Coffee", "CSV_IMPORT"),
+            (day, -6.0, "Bank:sam", "Coffee", "PLAID"),
             (day, -4.0, "Bank:unowned", "Coffee", "CSV_IMPORT"),
             (day, 5.0, "Shop <a@shop.example>", "Food", "EMAIL_STREAM"),
         ])
@@ -462,7 +463,7 @@ mod tests {
         };
         for (scope, expected) in [
             (alex(), vec![-3.0, -1.0, 5.0]),
-            (sam, vec![-3.0, -2.0]),
+            (sam, vec![-6.0, -3.0, -2.0]),
             (FinanceScope::Joint, vec![-3.0]),
         ] {
             let mut amounts: Vec<f64> = effective_ledger_entries(&pool, start, end, &scope)

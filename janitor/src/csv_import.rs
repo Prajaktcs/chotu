@@ -67,6 +67,7 @@ pub async fn import_csv_file(
         ..ImportStats::default()
     };
     import_parsed(&mut tx, parsed, owner, &mut stats).await?;
+    crate::reconcile::run(&mut tx).await?;
     let record = ImportRecord {
         sha256,
         filename: file_name(path),
@@ -194,6 +195,7 @@ pub async fn rebuild_archived_csvs(
     for source in sources {
         import_parsed(&mut tx, source, None, &mut stats).await?;
     }
+    crate::reconcile::run(&mut tx).await?;
     tx.commit().await?;
     Ok(stats)
 }
@@ -239,6 +241,11 @@ async fn ensure_schema(tx: &mut Transaction<'_, Sqlite>) -> Result<()> {
         .await?;
     }
     sqlx::raw_sql(ACCOUNTS_SCHEMA).execute(&mut **tx).await?;
+    sqlx::raw_sql(include_str!(
+        "../../chotu-common/migrations/20261220010000_plaid_reconciliation.sql"
+    ))
+    .execute(&mut **tx)
+    .await?;
     sqlx::raw_sql(IMPORTS_SCHEMA).execute(&mut **tx).await?;
     // Logical references follow the repo convention: cleanup must also work with FK checks off.
     sqlx::raw_sql(
@@ -530,6 +537,13 @@ async fn import_parsed(
             stats.inserted += 1;
             id
         };
+        if let Some(date) = row.posting_date {
+            sqlx::query("INSERT OR IGNORE INTO csv_posting_dates(ledger_id,posted) VALUES (?,?)")
+                .bind(&id)
+                .bind(date)
+                .execute(&mut **tx)
+                .await?;
+        }
         claimed.insert(id.clone());
         for key in [&primary, &posting] {
             sqlx::query(

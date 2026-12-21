@@ -137,7 +137,7 @@ pub(super) async fn get_accounts(
                 JOIN finance_imports i ON i.id = ia.import_id \
               WHERE ia.account_id = a.id AND i.status = 'imported') AS last_import_at, \
              (SELECT MAX(l.timestamp) FROM financial_ledger l \
-              WHERE l.institution = a.id AND l.source_type = 'CSV_IMPORT') AS last_transaction_at \
+              WHERE l.institution = a.id AND l.source_type IN ('CSV_IMPORT','PLAID')) AS last_transaction_at \
          FROM finance_accounts a \
          WHERE a.hidden = 0 AND (a.owner = 'joint' OR lower(a.owner) = lower(?)) \
          ORDER BY a.owner = 'joint', a.institution, a.name",
@@ -176,7 +176,7 @@ struct TransactionBody {
 fn transaction_body(config: &AppConfig, row: ScopedTransaction) -> TransactionBody {
     let entry = row.entry;
     let category = canonical_category(&entry.category);
-    let statement = entry.source_type == "CSV_IMPORT";
+    let statement = chotu_common::ledger::is_statement(&entry.source_type);
     // CSV rows are signed cash flow; email and receipt rows store spending as positive.
     let amount = if statement {
         entry.amount
@@ -201,7 +201,7 @@ fn transaction_body(config: &AppConfig, row: ScopedTransaction) -> TransactionBo
         category: category.name,
         account: statement.then_some(entry.institution),
         source: match entry.source_type.as_str() {
-            "CSV_IMPORT" => "statement",
+            "CSV_IMPORT" | "PLAID" => "statement",
             "EMAIL_STREAM" => "email",
             _ => "receipt",
         },

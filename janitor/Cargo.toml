@@ -13,9 +13,16 @@ csv = { workspace = true }
 tokio-stream = { workspace = true }
 sha2 = { workspace = true }
 chrono = { workspace = true }
+chrono-tz = { workspace = true }
 uuid = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
 
 [dev-dependencies]
+axum = { workspace = true }
 chotu-common = { path = "../chotu-common", features = ["offline-tests"] }
 tempfile = { workspace = true }

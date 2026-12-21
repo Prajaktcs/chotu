@@ -1,6 +1,6 @@
 # Spec: Finance section (CSV-first personal finance)
 
-Turn the existing ledger into a household finance section in the app. It should feel like a modern budgeting app: accounts, a clean transaction list, budgets, cash flow, net worth, recurring bills and goals. **No bank connection.** Data arrives only as CSV exports you drop into a folder or upload from the app.
+Turn the existing ledger into a household finance section in the app. It should feel like a modern budgeting app: accounts, a clean transaction list, budgets, cash flow, net worth, recurring bills and goals. CSV exports remain the default. The optional [Plaid connector](plaid.md) can also import posted transactions.
 
 **Status:** Draft, planning · **Parent:** reserved Finance section in [#169](https://github.com/Prajaktcs/chotu/issues/169) · **Owner agents:** Janitor (import), Coordinator (API, Signal), app
 

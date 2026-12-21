@@ -540,8 +540,10 @@ pub async fn start_signal_client(
                                 let chat_id = delivery.recipient;
                                 let bot = sched_bot.clone();
                                 let summary = summary.clone();
+                                let scope = finance_scope(cfg, &chat_id);
+                                let pool = sched_pool.clone();
                                 async move {
-                                    match summary {
+                                    match recipient_networth(&pool, scope, summary).await {
                                         Ok(message) => match send_markdown_retry(
                                             &bot,
                                             &chat_id,
@@ -3254,7 +3256,7 @@ fn format_daily_finance_report(
         ));
         report.push_str("• *Transactions*:\n");
         for t in txs {
-            if t.source_type == "CSV_IMPORT" {
+            if chotu_common::ledger::is_statement(&t.source_type) {
                 let spend =
                     chotu_common::expense_contribution(t.amount, &t.source_type, &t.category);
                 if spend == 0.0 {
@@ -3407,7 +3409,8 @@ async fn handle_networth(
         .await?;
     }
 
-    match build_networth_summary(pool, config).await {
+    let manual = build_networth_summary(pool, config).await;
+    match recipient_networth(pool, finance_scope(config, chat_id), manual).await {
         Ok(msg) => {
             send_signal(&bot, chat_id, msg).await?;
         }
@@ -3419,8 +3422,52 @@ async fn handle_networth(
     Ok(())
 }
 
+/// Never reuse a private investment total across scheduled recipients. Manual
+/// statements lack account IDs and can overlap Plaid, so show independent totals.
+async fn recipient_networth(
+    pool: &SqlitePool,
+    scope: FinanceScope,
+    manual: Result<Option<String>, String>,
+) -> Result<String, String> {
+    let manual = manual?;
+    let member = match scope {
+        FinanceScope::Member { id, .. } => Some(id),
+        FinanceScope::Joint => None,
+    };
+    let values: Vec<(String, f64, String)> = sqlx::query_as(
+        "SELECT h.currency,SUM(h.market_value),MIN(substr(h.fetched_at,1,10))
+         FROM plaid_holdings h JOIN finance_accounts a ON a.id=h.account_id
+         JOIN plaid_connections c ON c.connection_id=h.connection_id AND c.investments=1
+         WHERE a.hidden=0 AND (a.owner='joint' OR lower(a.owner)=lower(?))
+         GROUP BY h.currency ORDER BY h.currency",
+    )
+    .bind(member)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| "Could not read linked investment values.".to_owned())?;
+    if values.is_empty() {
+        return Ok(manual.unwrap_or_else(|| {
+            "No portfolio holdings yet. Sync investments or upload a statement.".into()
+        }));
+    }
+    let mut text = String::from("📈 *Linked investments by currency*");
+    for (currency, value, date) in values {
+        text.push_str(&format!("\n• {value:.2} {currency} (oldest sync {date})"));
+    }
+    if let Some(manual) = manual {
+        text.push_str(
+            "\n\n*Uploaded statements* (may overlap linked accounts, shown separately)\n",
+        );
+        text.push_str(&manual);
+    }
+    Ok(text)
+}
+
 /// One DB + FX/quote fetch shared by `/networth` and the evening scheduler.
-async fn build_networth_summary(pool: &SqlitePool, config: &AppConfig) -> Result<String, String> {
+async fn build_networth_summary(
+    pool: &SqlitePool,
+    config: &AppConfig,
+) -> Result<Option<String>, String> {
     let base = config.currency();
     let rates = fetch_exchange_rates(base).await;
 
@@ -3443,13 +3490,7 @@ async fn build_networth_summary(pool: &SqlitePool, config: &AppConfig) -> Result
     msg.push_str("• 💵 *Liquid Cash:* _not tracked yet_ (ledger is spend history, not balances)\n");
 
     if holdings.is_empty() {
-        msg.push_str(&format!(
-            "• 📈 *Stock Portfolio:* $0.00 {} (No holdings yet — drop a portfolio statement to sync)\n",
-            base
-        ));
-        msg.push_str("\n━━━━━━━━━━━━━━━━━━━━━━━━\n");
-        msg.push_str(&format!("✨ *Invested Net Worth:* $0.00 {}", base));
-        return Ok(msg);
+        return Ok(None);
     }
 
     let tickers: Vec<(String, Option<CostHint>)> = holdings
@@ -3482,7 +3523,7 @@ async fn build_networth_summary(pool: &SqlitePool, config: &AppConfig) -> Result
                 "✨ *Invested Net Worth:* ${:.2} {} (estimated)",
                 portfolio_cost, base
             ));
-            return Ok(msg);
+            return Ok(Some(msg));
         }
     };
 
@@ -3552,7 +3593,7 @@ async fn build_networth_summary(pool: &SqlitePool, config: &AppConfig) -> Result
     msg.push_str("*Holdings Breakdown:*\n");
     msg.push_str(&breakdown);
 
-    Ok(msg)
+    Ok(Some(msg))
 }
 
 /// Per-share price and book cost converted into the configured base currency.
@@ -5709,6 +5750,39 @@ mod tests {
     use chotu_common::tasks::clear_due_reminder_deliveries;
     use chrono::Utc;
     use std::collections::HashMap;
+
+    #[tokio::test]
+    async fn portfolio_totals_respect_recipient_and_active_connections() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql("CREATE TABLE finance_accounts(id TEXT,owner TEXT,hidden INTEGER);
+            CREATE TABLE plaid_holdings(account_id TEXT, connection_id TEXT, currency TEXT,market_value REAL,fetched_at TEXT);
+            CREATE TABLE plaid_connections(connection_id TEXT,investments INTEGER);
+            INSERT INTO plaid_connections VALUES ('active',1),('disabled',0);
+            INSERT INTO finance_accounts VALUES ('one','sam',0),('two','alex',0),('shared','joint',0),('hidden','sam',1);
+            INSERT INTO plaid_holdings VALUES ('one','active','CAD',12,'2026-01-01'),
+            ('two','active','CAD',50,'2026-01-01'),('shared','active','CAD',1,'2026-01-01'),
+            ('shared','active','USD',4,'2026-01-01'),('hidden','active','CAD',20,'2026-01-01'),
+            ('shared','disabled','CAD',15,'2026-01-01');").execute(&db).await.unwrap();
+        let joint = recipient_networth(&db, FinanceScope::Joint, Ok(None))
+            .await
+            .unwrap();
+        assert!(joint.contains("• 1.00 CAD") && joint.contains("• 4.00 USD"));
+        let dm = recipient_networth(
+            &db,
+            FinanceScope::Member {
+                id: "sam".into(),
+                owns_mailbox: false,
+            },
+            Ok(Some("manual".into())),
+        )
+        .await
+        .unwrap();
+        assert!(dm.contains("• 13.00 CAD") && dm.contains("manual"));
+    }
 
     fn holding(
         ticker: &str,

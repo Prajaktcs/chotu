@@ -16,6 +16,7 @@ nav:
   - Home: README.md
   - Operations:
       - Services & credentials: services-and-credentials.md
+      - Optional Plaid sync: plaid.md
       - Setup commands: commands/setup.md
       - App: app.md
       - App API: app-api.md

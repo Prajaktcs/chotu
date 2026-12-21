@@ -1590,10 +1590,16 @@ name = "janitor"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "chotu-common",
  "chrono",
+ "chrono-tz",
  "csv",
  "notify",
+ "reqwest",
+ "security-framework",
+ "serde",
+ "serde_json",
  "sha2 0.11.1",
  "sqlx",
  "tempfile",

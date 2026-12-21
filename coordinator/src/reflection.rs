@@ -293,7 +293,7 @@ fn financial_logs_summary(txs: &[SimpleTx]) -> String {
         summary.push_str("No transactions logged today.\n");
     } else {
         for tx in txs {
-            if tx.source_type == "CSV_IMPORT" {
+            if chotu_common::ledger::is_statement(&tx.source_type) {
                 let spend =
                     chotu_common::expense_contribution(tx.amount, &tx.source_type, &tx.category);
                 if spend == 0.0 {

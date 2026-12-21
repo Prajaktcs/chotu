@@ -1,7 +1,12 @@
 //! Guards for financial_ledger inserts — blocks absurd / non-transaction parses.
 
+/// Bank statements use signed cash flow and belong to a finance account.
+pub fn is_statement(source_type: &str) -> bool {
+    matches!(source_type, "CSV_IMPORT" | "PLAID")
+}
+
 /// Household spending contribution, preserving legacy positive-expense records.
-/// Signed CSV inflows reduce spending; income and asset movements never count.
+/// Signed statement inflows reduce spending; income and asset movements never count.
 pub fn expense_contribution(amount: f64, source_type: &str, category: &str) -> f64 {
     let category = category.trim();
     if category.eq_ignore_ascii_case("income")
@@ -10,7 +15,7 @@ pub fn expense_contribution(amount: f64, source_type: &str, category: &str) -> f
     {
         return 0.0;
     }
-    if source_type == "CSV_IMPORT" {
+    if is_statement(source_type) {
         -amount
     } else {
         amount.abs()

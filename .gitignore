@@ -17,3 +17,6 @@ app/expo-env.d.ts
 app/*.tsbuildinfo
 *.jks
 *.keystore
+
+# Local Plaid test ledger and SQLite sidecars
+/.plaid-sandbox.sqlite*
