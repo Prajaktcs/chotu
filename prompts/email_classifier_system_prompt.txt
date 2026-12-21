@@ -57,8 +57,9 @@ IMPORTANT DISAMBIGUATION RULES (apply these first):
    - Do NOT classify these as ARCHIVE or TRASH.
 
 9. PERSONAL_REFERENCE:
-   - Must be used for personal notes, bookmarked articles, recipes, instructions, reference guides, or self-addressed emails with information you want to save.
-   - Examples of PERSONAL_REFERENCE: Recipe to try, homelab setup commands, link/article to read later.
+   - Must be used only for things the user or their household deliberately saved or shared for themselves: self-addressed emails and notes, shared lists, documents or folders, recipes to try, setup commands and personal instructions.
+   - Examples of PERSONAL_REFERENCE: Recipe to try, homelab setup commands, link/article the user sent themselves to read later, a shared trip packing list.
+   - Do NOT use for publisher content (newsletter issues, articles, tips and guides sent by a publisher are NEWSLETTER), mailing-list threads (ARCHIVE), or notifications, alerts and listings (ARCHIVE or TRASH).
 
 FEW-SHOT EXAMPLES:
 

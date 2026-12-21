@@ -285,7 +285,7 @@ where
                 .unwrap_or_else(chrono::Utc::now);
 
             let (sender, subject, msg_id) = parse_header(header_bytes);
-            let body_preview = parse_body_preview(body_bytes);
+            let body_preview = parse_body_preview(header_bytes, body_bytes);
 
             let message_id = if msg_id.is_empty() {
                 format!("fallback-{}", uuid::Uuid::new_v4())
@@ -822,12 +822,13 @@ where
                             Err(err) => {
                                 eprintln!("Failed to extract personal reference: {:?}", err);
                                 PersonalReferenceExtraction {
-                                    title: metadata.subject.clone(),
+                                    title: String::new(),
                                     url: None,
-                                    notes: metadata.body_preview.clone().unwrap_or_default(),
+                                    notes: String::new(),
                                 }
                             }
                         };
+                        let ext = fill_reference_placeholders(ext, &metadata);
 
                         let id = uuid::Uuid::new_v4().to_string();
                         sqlx::query(
@@ -933,27 +934,123 @@ fn parse_header(header_bytes: &[u8]) -> (String, String, String) {
     (sender, subject, message_id)
 }
 
-fn parse_body_preview(body_bytes: &[u8]) -> String {
-    let body_str = String::from_utf8_lossy(body_bytes);
-    let mut clean_text = String::new();
+/// The extractor sometimes returns placeholders ("No notes provided",
+/// "Missing title") instead of content. Fall back to the email's own subject
+/// and preview so a saved reference always holds what was actually sent.
+fn fill_reference_placeholders(
+    mut ext: PersonalReferenceExtraction,
+    email: &EmailMetadata,
+) -> PersonalReferenceExtraction {
+    fn is_placeholder(text: &str) -> bool {
+        let text = text.trim().trim_end_matches('.').to_lowercase();
+        text.is_empty()
+            || [
+                "n/a",
+                "na",
+                "none",
+                "null",
+                "unknown",
+                "untitled",
+                "default title",
+            ]
+            .contains(&text.as_str())
+            || [
+                "no notes",
+                "no title",
+                "no content",
+                "no subject",
+                "no information",
+                "missing ",
+            ]
+            .iter()
+            .any(|prefix| text.starts_with(prefix))
+    }
+    if is_placeholder(&ext.title) {
+        ext.title = email.subject.trim().to_string();
+    }
+    if is_placeholder(&ext.notes) {
+        ext.notes = email.body_preview.clone().unwrap_or_default();
+    }
+    if ext.url.as_deref().is_some_and(is_placeholder) {
+        ext.url = None;
+    }
+    ext
+}
+
+/// Longest body preview handed to the classifier and extractors, in chars.
+/// Long enough to reach the order total in a typical receipt.
+const BODY_PREVIEW_CHARS: usize = 1000;
+
+/// Readable preview of a message body: the decoded `text/plain` part (or
+/// tag-stripped `text/html` when there is none), without URLs, whitespace
+/// collapsed and capped at [`BODY_PREVIEW_CHARS`]. The raw RFC822 text is
+/// MIME boundaries, part headers and quoted-printable, so it must be decoded.
+pub fn parse_body_preview(header_bytes: &[u8], body_bytes: &[u8]) -> String {
+    let raw = [header_bytes, body_bytes].concat();
+    let text = mailparse::parse_mail(&raw)
+        .ok()
+        .and_then(|mail| {
+            text_part(&mail, "text/plain")
+                .or_else(|| text_part(&mail, "text/html").map(|html| strip_html(&html)))
+        })
+        .unwrap_or_else(|| strip_html(&String::from_utf8_lossy(body_bytes)));
+
+    // Marketing preheaders pad with invisible characters; each one costs a
+    // model token and pushes the real text out of the preview.
+    let text: String = text
+        .chars()
+        .filter(|c| {
+            !matches!(c, '\u{00AD}' | '\u{034F}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+                | '\u{2060}'..='\u{2064}' | '\u{FEFF}')
+        })
+        .collect();
+    let mut output = String::new();
+    for word in text.split_whitespace() {
+        if word.contains("://") {
+            continue;
+        }
+        if !output.is_empty() {
+            output.push(' ');
+        }
+        output.push_str(word);
+    }
+    match output.char_indices().nth(BODY_PREVIEW_CHARS) {
+        Some((cut, _)) => output[..cut].trim_end().to_string(),
+        None => output,
+    }
+}
+
+/// The first inline (non-attachment) part of `mimetype`, decoded.
+fn text_part(mail: &mailparse::ParsedMail, mimetype: &str) -> Option<String> {
+    if !mail.subparts.is_empty() {
+        return mail
+            .subparts
+            .iter()
+            .find_map(|part| text_part(part, mimetype));
+    }
+    let is_attachment =
+        mail.get_content_disposition().disposition == mailparse::DispositionType::Attachment;
+    if is_attachment || !mail.ctype.mimetype.eq_ignore_ascii_case(mimetype) {
+        return None;
+    }
+    mail.get_body().ok().filter(|body| !body.trim().is_empty())
+}
+
+/// HTML to plain text: tags, `<style>` and `<script>` contents removed.
+fn strip_html(html: &str) -> String {
+    let mut text = String::new();
     let mut in_tag = false;
     let mut tag_content = String::new();
-
-    // Track whether we are inside a style or script tag block
     let mut in_style = false;
     let mut in_script = false;
 
-    let chars: Vec<char> = body_str.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
+    for c in html.chars() {
         if c == '<' {
             in_tag = true;
             tag_content.clear();
-            i += 1;
             continue;
         }
-        if c == '>' {
+        if c == '>' && in_tag {
             in_tag = false;
             let tag_lower = tag_content.to_lowercase();
             if tag_lower.starts_with("style") {
@@ -965,58 +1062,17 @@ fn parse_body_preview(body_bytes: &[u8]) -> String {
             } else if tag_lower.starts_with("/script") {
                 in_script = false;
             }
-            i += 1;
+            // Tags separate words (`<td>a</td><td>b</td>`).
+            text.push(' ');
             continue;
         }
-
         if in_tag {
             tag_content.push(c);
         } else if !in_style && !in_script {
-            if c == '\r' || c == '\n' || c == '\t' {
-                if !clean_text.ends_with(' ') {
-                    clean_text.push(' ');
-                }
-            } else {
-                clean_text.push(c);
-            }
-        }
-
-        if clean_text.len() >= 300 {
-            break;
-        }
-        i += 1;
-    }
-
-    let mut finalized = String::new();
-    for line in clean_text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("--")
-            || trimmed.to_lowercase().starts_with("content-type:")
-            || trimmed
-                .to_lowercase()
-                .starts_with("content-transfer-encoding:")
-        {
-            continue;
-        }
-        finalized.push_str(trimmed);
-        finalized.push(' ');
-    }
-
-    let mut output = String::new();
-    let mut last_was_space = false;
-    for c in finalized.chars() {
-        if c.is_whitespace() {
-            if !last_was_space {
-                output.push(' ');
-                last_was_space = true;
-            }
-        } else {
-            output.push(c);
-            last_was_space = false;
+            text.push(c);
         }
     }
-
-    output.trim().to_string()
+    text.replace("&nbsp;", " ").replace("&amp;", "&")
 }
 
 fn action_item_reminder_message(task_id: &str, task_desc: &str) -> String {
@@ -1999,5 +2055,86 @@ mod signal_mapping_tests {
         .await
         .unwrap();
         assert_eq!(mapped_task, "task-1");
+    }
+}
+
+#[cfg(test)]
+mod body_preview_tests {
+    use super::*;
+
+    const HEADER: &str = "From: auto-confirm@amazon.ca\r\n\
+        Subject: Ordered\r\n\
+        MIME-Version: 1.0\r\n\
+        Content-Type: multipart/alternative; boundary=\"b1\"\r\n\r\n";
+
+    #[test]
+    fn decodes_the_plain_part_and_drops_mime_noise_and_urls() {
+        let body = "--b1\r\n\
+            Content-Type: text/plain; charset=UTF-8\r\n\
+            Content-Transfer-Encoding: quoted-printable\r\n\r\n\
+            Your Orders\r\nhttps://www.amazon.ca/gp/css/order-history?ref_=3Dfed\r\n\
+            Alex =E2=80=93 Toronto\r\n  10.96 CAD\r\n\r\nTotal\r\n12.38 CAD\r\n\
+            --b1\r\n\
+            Content-Type: text/html; charset=UTF-8\r\n\r\n\
+            <html><style>p{}</style><p>Total 12.38 CAD</p></html>\r\n\
+            --b1--\r\n";
+        let preview = parse_body_preview(HEADER.as_bytes(), body.as_bytes());
+        assert_eq!(
+            preview,
+            "Your Orders Alex – Toronto 10.96 CAD Total 12.38 CAD"
+        );
+    }
+
+    #[test]
+    fn drops_invisible_preheader_padding() {
+        let body = "--b1\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n\
+            Save 15% \u{200c}\u{200b}\u{200d}\u{200e}\u{200f}\u{feff} \u{034f} \u{200c}\u{200b} today\r\n--b1--\r\n";
+        assert_eq!(
+            parse_body_preview(HEADER.as_bytes(), body.as_bytes()),
+            "Save 15% today"
+        );
+    }
+
+    #[test]
+    fn falls_back_to_stripped_html_and_caps_length() {
+        let filler = "word ".repeat(400);
+        let body = format!(
+            "--b1\r\nContent-Type: text/html\r\n\r\n\
+             <style>.x{{}}</style><td>Total</td><td>12.38&nbsp;CAD</td> {filler}\r\n--b1--\r\n"
+        );
+        let preview = parse_body_preview(HEADER.as_bytes(), body.as_bytes());
+        assert!(preview.starts_with("Total 12.38 CAD word"), "{preview}");
+        assert_eq!(preview.chars().count(), BODY_PREVIEW_CHARS);
+    }
+
+    #[test]
+    fn reference_placeholders_fall_back_to_the_email() {
+        let email = EmailMetadata {
+            sender: "me@example.com".into(),
+            subject: "India trip shopping list".into(),
+            body_preview: Some("Masala, tea, sandals".into()),
+        };
+        let ext = fill_reference_placeholders(
+            PersonalReferenceExtraction {
+                title: "No Title Provided".into(),
+                url: Some("N/A".into()),
+                notes: "No notes provided.".into(),
+            },
+            &email,
+        );
+        assert_eq!(ext.title, "India trip shopping list");
+        assert_eq!(ext.notes, "Masala, tea, sandals");
+        assert_eq!(ext.url, None);
+
+        let kept = fill_reference_placeholders(
+            PersonalReferenceExtraction {
+                title: "Homelab SSH setup".into(),
+                url: Some("https://example.com".into()),
+                notes: "ssh-keygen -t ed25519".into(),
+            },
+            &email,
+        );
+        assert_eq!(kept.title, "Homelab SSH setup");
+        assert_eq!(kept.notes, "ssh-keygen -t ed25519");
     }
 }
