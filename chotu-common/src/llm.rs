@@ -484,6 +484,12 @@ static DEFAULT_EMAIL_DECISION_RULES: std::sync::LazyLock<&str> = std::sync::Lazy
         .map_or(DEFAULT_EMAIL_CLASSIFIER_SYSTEM_PROMPT, |(rules, _)| rules)
 });
 
+/// Context window requested for chat-model calls. Ollama otherwise loads
+/// models at 4096 tokens, which the email classifier prompt plus the
+/// extractor's tool schema and retries overflow ("prompt is longer than the
+/// context length" / `finish_reason=Length`).
+const CHAT_NUM_CTX: u32 = 16384;
+
 /// Minimum confidence required to skip the generative classifier.
 const JEV_CONFIDENCE_FLOOR: f64 = 0.80;
 
@@ -638,14 +644,14 @@ static EMAIL_DECISION_CRITERIA: std::sync::LazyLock<serde_json::Value> = std::sy
     || {
         serde_json::json!({
             "LEDGER_STREAM": "Actual money or points movements: purchase/order receipts, refunds, transfers, dividends, bank transaction alerts and completed points redemptions. Not offers, balances or market alerts.",
-            "ARCHIVE": "Non-marketing account/system notices: security sign-in and password alerts, personal correspondence and already-paid bill confirmations.",
+            "ARCHIVE": "Non-marketing account/system notices: security sign-in and password alerts, personal correspondence and already-paid bill confirmations. Also open-source dev@ mailing-list threads ([DISCUSS], [VOTE], [RESULT] and replies).",
             "TRASH": "Spam, marketing, discounts, sales offers, cold pitches, job alerts, surveys and low-value engagement nudges.",
-            "ACTION_ITEM": "A real personal or work commitment: assigned tasks, approvals, direct review/reply requests or deadlines the user must meet.",
+            "ACTION_ITEM": "A real personal or work commitment: assigned tasks, approvals, direct review/reply requests (such as a PR review requested from the user) or deadlines the user must meet.",
             "TRAVEL_ITINERARY": "Confirmed flight, hotel, car rental, trip or airport-parking bookings and their travel logistics.",
             "FINANCIAL_BILL": "Unpaid bills, invoices, payment reminders and upcoming automatic payments still due.",
             "STATEMENT_DOCUMENT": "Bank/card statements, pay stubs, payslips and tax slips/documents, generally with PDF/document attachments.",
-            "NEWSLETTER": "Subscribed educational, finance, tech, market and lifestyle content: publisher digests, Substack/blog articles, daily words/quizzes, home tips and forum digests.",
-            "PERSONAL_REFERENCE": "Personal/self-addressed notes, saved recipes, bookmarked articles, how-to guides, technical commands and reference instructions.",
+            "NEWSLETTER": "Subscribed educational, finance, tech, market and lifestyle content: publisher digests, Substack/blog articles, daily words/quizzes, home tips and forum and Reddit post digests.",
+            "PERSONAL_REFERENCE": "Things the user deliberately saved or shared for themselves: self-addressed notes, shared lists or documents, recipes to try, setup commands and personal instructions. Not articles, tips or guides sent by a publisher.",
         })
     },
 );
@@ -754,7 +760,7 @@ impl ChotuLlm {
         let agent = self
             .agent()
             .preamble(system_prompt)
-            .additional_params(serde_json::json!({ "think": false }))
+            .additional_params(serde_json::json!({ "think": false, "num_ctx": CHAT_NUM_CTX }))
             .build();
 
         let response = agent
@@ -779,6 +785,7 @@ impl ChotuLlm {
             .max_tokens(400)
             .additional_params(serde_json::json!({
                 "think": false,
+                "num_ctx": CHAT_NUM_CTX,
                 "num_predict": 400,
             }))
             .build();
@@ -816,7 +823,7 @@ impl ChotuLlm {
     {
         let extractor = ExtractorBuilder::<T>::new(self.client.native_completion(&self.model))
             .append_preamble(system_prompt)
-            .additional_params(serde_json::json!({ "think": false }))
+            .additional_params(serde_json::json!({ "think": false, "num_ctx": CHAT_NUM_CTX }))
             .retries(2)
             .build();
 
@@ -922,7 +929,7 @@ impl ChotuLlm {
         let system_prompt = "\
 You are a financial transaction extraction assistant. Analyze the email headers and body preview \
 and extract the transaction amount (0.0 if unknown or if this is not a real money movement), \
-currency code (default USD), merchant name, and category (Shopping, Food, Entertainment, \
+currency as the ISO code the email shows (CAD for CAD, CDN$ or C$; INR for Rs or ₹; USD only when none is shown), merchant name, and category (Shopping, Food, Entertainment, \
 Utilities, Investment, Subscription, Travel, or Other).\
 \
 CRITICAL amount rules:\
@@ -1027,6 +1034,7 @@ in YYYY-MM-DD form from the email metadata and body.";
             .temperature(0.0)
             .additional_params(serde_json::json!({
                 "think": false,
+                "num_ctx": CHAT_NUM_CTX,
                 "num_predict": 512,
             }))
             .build();
@@ -2226,6 +2234,30 @@ mod tests {
                 "fast={fast}"
             );
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Ollama with qwen3.5:9b"]
+    async fn ledger_live_amazon_ca_order_total() {
+        let llm = ChotuLlm::new("http://localhost", 11434, "qwen3.5:9b");
+        let email = EmailMetadata {
+            sender: "\"Amazon.ca\" <auto-confirm@amazon.ca>".into(),
+            subject: "Ordered: \"e.l.f. Glow Reviver Lip Oil...\"".into(),
+            body_preview: Some(
+                "Your Orders The Holiday Shop Buy Again Thanks for your order! Ordered Shipped \
+                 Out for delivery Delivered Arriving tomorrow Alex – Toronto, Ontario Order # \
+                 702-4334640-4113026 View or edit order * e.l.f. Glow Reviver Lip Oil Glimmer, \
+                 Divine Wine | High-Shine Tinted Lip Oil Quantity: 1 10.96 CAD Total 12.38 CAD"
+                    .into(),
+            ),
+        };
+        let ext = llm.extract_ledger_transaction(&email).await.unwrap();
+        assert!(
+            (ext.amount.abs() - 12.38).abs() < 0.001,
+            "amount: {}",
+            ext.amount
+        );
+        assert_eq!(ext.currency, "CAD");
     }
 
     #[tokio::test]

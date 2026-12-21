@@ -155,6 +155,23 @@ are not an accuracy guarantee.
 For the optional larger first pass, run `ollama pull tev1:4b`, then set
 `OLLAMA_DECISION_MODEL=tev1:4b` and restart the coordinator.
 
+A December 2026 re-check used 188 emails: 161 recent inbox messages labeled by
+`qwen3.5:9b` with the full prompt, plus the 22-case corpus and 5 hand-checked
+mailing-list, newsletter and receipt emails. At the 0.80 gate:
+
+| First pass | Decided in Jev | Wrong among decided | Cascade wall time (63-email subset) |
+| :--- | :--- | :--- | :--- |
+| `tev1:0.8b` | 131/188 | 4 | 156 s (62/63 match) |
+| `tev1:4b` | 160/188 | 1 | 476 s (63/63 match) |
+
+4B decides more emails, but on the 16 GB Mac it and Qwen evict each other, so
+the cascade ran three times slower for one more match. Splitting TRASH and
+ARCHIVE into finer decision categories, and longer category descriptions, both
+lowered the share decided. Most undecided mail is marketing on the
+TRASH/NEWSLETTER boundary, which Qwen resolves. To rebuild the labeled set, run
+`cargo run -p streamer --bin sample_emails -- <count> <out.json>`; it opens the
+mailbox read-only and builds previews with the streamer's own code.
+
 ---
 
 ## Cloud LLM & market data

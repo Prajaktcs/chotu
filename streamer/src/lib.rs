@@ -4,6 +4,8 @@ use sqlx::SqlitePool;
 
 mod imap_client;
 
+pub use imap_client::parse_body_preview;
+
 /// Main entry point to run the Streamer Agent (live IMAP or offline simulation).
 pub async fn run(pool: SqlitePool, llm: ChotuLlm, config: chotu_common::AppConfig) -> Result<()> {
     println!("Streamer Agent initiated.");
